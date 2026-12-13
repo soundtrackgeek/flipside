@@ -419,7 +419,12 @@ impl UsenetManager {
             "api/v1/search",
             &[
                 ("query", query.as_str()),
-                ("categories", "3000"),
+                // Ask Prowlarr for music subcategories only (MP3, Lossless, Other, Foreign),
+                // excluding 3020 (Audio/Video) and 3030 (Audio/Audiobook).
+                ("categories", "3010"),
+                ("categories", "3040"),
+                ("categories", "3050"),
+                ("categories", "3060"),
                 ("type", "search"),
             ],
         )?;
@@ -427,6 +432,7 @@ impl UsenetManager {
             .into_iter()
             .filter(|row| row.protocol.eq_ignore_ascii_case("usenet"))
             .filter(|row| !row.download_url.trim().is_empty())
+            .filter(|row| !is_non_music_category(&row.categories))
             .map(|row| UsenetSearchResult {
                 match_score: release_match_score(
                     &row.title,
@@ -1255,7 +1261,21 @@ struct ProwlarrSearchRow {
 #[derive(Deserialize)]
 struct ProwlarrCategory {
     #[serde(default)]
+    id: i32,
+    #[serde(default)]
     name: String,
+}
+
+/// Newznab/Prowlarr Audio subcategories that are not music albums:
+/// 3020 = Audio/Video (music videos, live DVDs), 3030 = Audio/Audiobook.
+const EXCLUDED_AUDIO_CATEGORIES: &[i32] = &[3020, 3030];
+
+fn is_non_music_category(categories: &[ProwlarrCategory]) -> bool {
+    categories.iter().any(|category| {
+        EXCLUDED_AUDIO_CATEGORIES.contains(&category.id)
+            || category.name.eq_ignore_ascii_case("Audio/Video")
+            || category.name.eq_ignore_ascii_case("Audio/Audiobook")
+    })
 }
 
 fn prowlarr_get_json<T: for<'de> Deserialize<'de>>(
@@ -1843,14 +1863,17 @@ fn release_match_score(release: &str, artist: &str, album: &str, year: Option<i3
         return 0;
     }
     let matches = wanted.iter().filter(|word| release.contains(word)).count();
-    let mut score = ((matches * 90) / wanted.len()) as i32;
-    if artist_words.iter().all(|word| release.contains(word)) {
+    let mut score = ((matches * 87) / wanted.len()) as i32;
+    if !artist_words.is_empty() && artist_words.iter().all(|word| release.contains(word)) {
         score += 5;
     }
-    if album_words.iter().all(|word| release.contains(word)) {
+    if !album_words.is_empty() && album_words.iter().all(|word| release.contains(word)) {
         score += 5;
     }
-    if year.is_some_and(|year| release.contains(&year.to_string())) {
+    if match year {
+        Some(year) => release.contains(&year.to_string()),
+        None => matches == wanted.len(),
+    } {
         score += 3;
     }
     score.clamp(0, 100) as u8
@@ -2093,6 +2116,25 @@ const AUDIO_EXTENSIONS: &[&str] = &[
 ];
 /// Archives Flipside cannot look inside; a payload made of these is let through as before.
 const OPAQUE_ARCHIVE_EXTENSIONS: &[&str] = &["zip", "7z"];
+const VIDEO_EXTENSIONS: &[&str] = &[
+    "avi", "mkv", "mp4", "m4v", "mov", "wmv", "mpg", "mpeg", "vob", "ts", "m2ts", "flv", "webm",
+    "divx", "xvid", "ogv", "asf", "rm", "rmvb", "3gp", "f4v",
+];
+const NZB_SIDECAR_EXTENSIONS: &[&str] = &[
+    "par2", "nfo", "sfv", "srr", "nzb", "txt", "url", "m3u", "m3u8", "cue", "log", "jpg", "jpeg",
+    "png", "gif", "bmp", "webp", "srt", "sub", "idx", "md5", "sha256",
+];
+
+fn is_archive_extension(extension: &str) -> bool {
+    if matches!(extension, "rar" | "zip" | "7z" | "tar" | "gz" | "bz2" | "xz") {
+        return true;
+    }
+    let bytes = extension.as_bytes();
+    bytes.len() == 3
+        && (matches!(bytes[0], b'r' | b's' | b'z') || bytes[0].is_ascii_digit())
+        && bytes[1].is_ascii_digit()
+        && bytes[2].is_ascii_digit()
+}
 
 fn extension_of(name: &str) -> String {
     let leaf = name.rsplit(['/', '\\']).next().unwrap_or(name);
@@ -2108,13 +2150,40 @@ fn blocked_name<'a>(names: &[&'a str]) -> Option<&'a str> {
         .find(|name| BLOCKED_EXTENSIONS.contains(&extension_of(name).as_str()))
 }
 
-/// Rejects an NZB whose file list already names a program, before anything is downloaded.
+/// Rejects an NZB whose file list already names a program or only video files, before anything is
+/// downloaded. Obfuscated filenames and archives pass through to the later checks.
 fn screen_nzb_names(names: &[&str]) -> Result<()> {
     if let Some(name) = blocked_name(names) {
         bail!(
             "Rejected as a likely fake: the release contains a program ({}), not music.",
             compact_subject(name)
         );
+    }
+    let extensions = names.iter().map(|name| extension_of(name)).collect::<Vec<_>>();
+    let has_audio_or_archive = extensions.iter().any(|ext| {
+        AUDIO_EXTENSIONS.contains(&ext.as_str()) || is_archive_extension(ext.as_str())
+    });
+    if !has_audio_or_archive {
+        let payload = extensions
+            .iter()
+            .filter(|ext| !NZB_SIDECAR_EXTENSIONS.contains(&ext.as_str()))
+            .collect::<Vec<_>>();
+        if !payload.is_empty()
+            && payload
+                .iter()
+                .all(|ext| VIDEO_EXTENSIONS.contains(&ext.as_str()))
+        {
+            let mut found = payload
+                .into_iter()
+                .cloned()
+                .collect::<Vec<_>>();
+            found.sort();
+            found.dedup();
+            bail!(
+                "Rejected as a video release: the NZB contains no audio files (found .{}).",
+                found.join(", .")
+            );
+        }
     }
     Ok(())
 }
@@ -2426,13 +2495,27 @@ mod tests {
     fn screening_rejects_programs_and_audio_free_releases() {
         // NZB level: a program anywhere in the file list is rejected before downloading.
         assert!(screen_nzb_names(&["Artist - Album.part01.rar", "Artist - Album.par2"]).is_ok());
+        assert!(screen_nzb_names(&["Artist - Album.r00", "Artist - Album.par2"]).is_ok());
         assert!(screen_nzb_names(&["7f3a9c2e1b"]).is_ok(), "obfuscated names pass to the later checks");
         let fake = screen_nzb_names(&["Artist - Album.par2", "Artist - Album (FLAC).EXE"]).unwrap_err();
         assert!(fake.to_string().contains("likely fake"));
         assert!(screen_nzb_names(&["setup.flac.scr"]).is_err());
 
+        // NZB level: video-only releases (e.g. music videos) are rejected before downloading,
+        // while real audio releases with a bonus video still pass.
+        let nzb_video = screen_nzb_names(&[
+            "1247-Wamdue Project - Program Yourself(lbu).avi.par2",
+            "1247-Wamdue Project - Program Yourself(lbu).avi.vol00+1.PAR2",
+            "1247-Wamdue Project - Program Yourself(lbu).avi",
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(nzb_video.contains("no audio") && nzb_video.contains(".avi"), "{nzb_video}");
+        assert!(screen_nzb_names(&["Live.mkv", "Live.nfo", "Live.srt", "Live.par2"]).is_err());
+        assert!(screen_nzb_names(&["01 Track.mp3", "Bonus Video.avi", "Album.par2"]).is_ok());
+
         // Payload level: real music passes, with or without artwork and logs.
-        assert!(screen_payload_names(&["CD1\01 Intro.flac", "cover.jpg", "rip.log"]).is_ok());
+        assert!(screen_payload_names(&["CD1\\01 Intro.flac", "cover.jpg", "rip.log"]).is_ok());
         assert!(screen_payload_names(&["Album.zip"]).is_ok(), "unopened archives are let through");
         // A program next to the music still rejects the release.
         assert!(screen_payload_names(&["01 Intro.mp3", "Codec Installer.exe"]).is_err());
@@ -2443,9 +2526,29 @@ mod tests {
     }
 
     #[test]
+    fn excludes_audio_video_and_audiobook_categories() {
+        let cat = |id, name: &str| ProwlarrCategory {
+            id,
+            name: name.to_owned(),
+        };
+        assert!(is_non_music_category(&[cat(3000, "Audio"), cat(3020, "Audio/Video")]));
+        assert!(is_non_music_category(&[cat(3000, "Audio"), cat(3030, "Audio/Audiobook")]));
+        assert!(is_non_music_category(&[cat(103020, "Audio/Video")]));
+        assert!(!is_non_music_category(&[cat(3000, "Audio"), cat(3010, "Audio/MP3")]));
+        assert!(!is_non_music_category(&[cat(3000, "Audio"), cat(3040, "Audio/Lossless")]));
+        assert!(!is_non_music_category(&[cat(3000, "Audio")]));
+    }
+
+    #[test]
     fn scores_artist_album_and_year_matches() {
         let exact = release_match_score(
             "Michael.Stanley.Band-Heartland-Remastered-WEB-2016-FLAC",
+            "Michael Stanley Band",
+            "Heartland",
+            Some(2016),
+        );
+        let without_year = release_match_score(
+            "Michael.Stanley.Band-Heartland-Remastered-WEB-FLAC",
             "Michael Stanley Band",
             "Heartland",
             Some(2016),
@@ -2457,7 +2560,8 @@ mod tests {
             Some(2016),
         );
         assert_eq!(exact, 100);
-        assert!(unrelated < exact);
+        assert!(without_year < exact);
+        assert!(unrelated < without_year);
     }
 
     #[test]

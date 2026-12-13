@@ -18,7 +18,7 @@ and React.
 - **Download all** — on an artist page, runs Auto-get on every studio album of that artist, one after another.
 - **Choose source** — or pick a provider by hand in the drawer:
   - **Deezer** — direct, tagged downloads through your Deezer account (MP3 128/320 or FLAC).
-  - **Usenet** — Prowlarr finds NZBs; Flipside downloads, repairs (PAR2) and extracts them itself. Fake releases
+  - **Usenet** — Prowlarr finds music NZBs (excluding Audio/Video and Audiobooks); Flipside downloads, repairs (PAR2) and extracts them itself. Video-only NZBs and fake releases
     (ones that contain a program such as an `.exe`, a password-protected archive, or no audio) are rejected and deleted.
   - **Soulseek** — a native protocol client with live results; downloads whole release folders.
 - **Browser extension** — `extension/` holds an Edge/Chrome extension that, on Discogs, Rate Your Music, Album Of The

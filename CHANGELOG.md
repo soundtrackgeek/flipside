@@ -2,6 +2,13 @@
 
 All notable changes to Flipside are documented here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.17.1] - 2026-12-13
+
+### Fixed
+- **Usenet no longer picks music videos or audiobooks over real albums.** Prowlarr searches previously queried the parent `3000` (Audio) category, which also returns `3020` (Audio/Video) and `3030` (Audio/Audiobook) releases — so a music video `.avi` with more grabs could outrank the actual MP3/FLAC album and then fail after downloading. Searches now request music subcategories only (`3010`, `3040`, `3050`, `3060`) and drop any `Audio/Video` or `Audio/Audiobook` rows returned by an indexer.
+- **Pre-download NZB screening now catches video-only releases.** If a video-only NZB (such as `.avi`, `.mkv`, or `.mp4` with no audio or archive files) is ever mis-categorized as music, Flipside rejects it from its NZB file list before downloading, so Auto-get skips straight to the next candidate.
+- **Usenet release year matching works on exact artist/album matches.** The +3 year match bonus was previously clamped away when all artist and album words matched; matching releases with the album's year now rank ahead of ones without it.
+
 ## [0.17.0] - 2026-11-23
 
 ### Added
