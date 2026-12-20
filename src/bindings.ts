@@ -209,6 +209,9 @@ export type ArtistEnrichment = {
 	listeners: number | null,
 };
 
+/**  Which provider an extension "Get it" may use: all of them in order, or just one. */
+export type AutoGetSource = "auto" | "usenet" | "soulseek";
+
 export type BridgeInfo = {
 	port: number,
 	token: string,
@@ -454,8 +457,14 @@ export type EnqueueReleaseRequest = {
 	alternatives?: ReleaseAlternativeSource[],
 };
 
+/**  What the extension asked for: the album, and which provider Auto-get may use. */
+export type ExtensionGetRequest = {
+	album: AlbumCard,
+	source: AutoGetSource,
+};
+
 /**  Serializes exactly as its payload. */
-export type ExtensionGetRequested = AlbumCard;
+export type ExtensionGetRequested = ExtensionGetRequest;
 
 export type Facet = {
 	key: string,

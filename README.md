@@ -23,7 +23,8 @@ and React.
   - **Soulseek** — a native protocol client with live results; downloads whole release folders.
 - **Browser extension** — `extension/` holds an Edge/Chrome extension that, on Discogs, Rate Your Music, Album Of The
   Year, AllMusic and YouTube, shows whether the album on the page is available via Deezer, Usenet and Soulseek and
-  sends it to Auto-get with one click (or automatically, if you enable it). Load it unpacked from `edge://extensions`,
+  sends it to Auto-get with one click (or automatically, if you enable it). A switch in its panel limits the
+  download to **Usenet only** or **Soulseek only**. Load it unpacked from `edge://extensions`,
   then paste the token from **Settings → Browser extension**. See `extension/README.md`.
 - **Pages remember where you were** — leave a page and come back (sidebar or Back) and its filters, loaded
   results and scroll position are as you left them, for the rest of the session.

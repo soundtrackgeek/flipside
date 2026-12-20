@@ -1,5 +1,5 @@
 // On-page badge. Collapsed it is a small pill; click it for the Deezer / Usenet / Soulseek breakdown,
-// an editable artist + album, and a button that sends the album to Flipside.
+// an editable artist + album, a source switch (Auto / Usenet / Soulseek) and a button that sends the album to Flipside.
 (function () {
   if (window.top !== window) return;
   const HOST_ID = "flipside-connector-host";
@@ -33,10 +33,26 @@
     button.btn.ghost { background: #26263a; }
     button.btn:disabled { opacity: .5; cursor: default; }
     .note { margin-top: 8px; color: #9a9ab0; font-size: 12px; }
+    .source { display: flex; gap: 4px; margin-top: 10px; padding: 3px; border-radius: 9px; background: #0d0d14; border: 1px solid #2c2c3a; }
+    .source button { all: unset; flex: 1; text-align: center; padding: 5px 0; border-radius: 6px; cursor: pointer; color: #9a9ab0; font-size: 12px; }
+    .source button.on { background: #26263a; color: #ececf3; font-weight: 600; }
+    .source button:disabled { cursor: default; opacity: .5; }
   `;
 
   const MARK = { found: ["✓", "ok"], online: ["✓", "ok"], "needs-login": ["!", "warn"], missing: ["✗", "no"], unavailable: ["–", "no"], error: ["!", "err"] };
   const PROVIDERS = [["deezer", "Deezer"], ["usenet", "Usenet"], ["soulseek", "Soulseek"]];
+  // Where "Get it" may download from. Auto is Flipside's usual order: Deezer, then Usenet, then Soulseek.
+  const SOURCES = [["auto", "Auto"], ["usenet", "Usenet only"], ["soulseek", "Soulseek only"]];
+  const SOURCE_NOTE = {
+    auto: "Tries Deezer, then Usenet, then Soulseek. Soulseek is searched when you press Get it (about 20 seconds).",
+    usenet: "Skips Deezer and Soulseek and queues the best Usenet release.",
+    soulseek: "Skips Deezer and Usenet. Soulseek is searched when you press Get it (about 20 seconds).",
+  };
+
+  async function savedSource() {
+    const { source = "auto" } = await chrome.storage.local.get("source");
+    return SOURCES.some(([k]) => k === source) ? source : "auto";
+  }
 
   function mount() {
     let host = document.getElementById(HOST_ID);
@@ -66,7 +82,7 @@
 
   function render(state) {
     const wrap = mount().querySelector(".wrap");
-    const { found, result, open, busy, message, note } = state;
+    const { found, result, open, busy, message, note, source } = state;
     const mark = (p) => (p ? MARK[p.state] || ["?", "no"] : ["…", "no"]);
     const summary = result
       ? PROVIDERS.map(([k, label]) => `<span class="${mark(result[k])[1]}">${label} ${mark(result[k])[0]}</span>`).join(" · ")
@@ -85,18 +101,21 @@
         ${rows}
         ${message && !result ? `<div class="note err">${esc(message)}</div>` : ""}
         ${note ? `<div class="note ok">${esc(note)}</div>` : ""}
+        <div class="source" role="radiogroup" aria-label="Download from">
+          ${SOURCES.map(([k, label]) => `<button role="radio" aria-checked="${k === source}" class="${k === source ? "on" : ""}" data-act="source" data-source="${k}" ${busy ? "disabled" : ""}>${label}</button>`).join("")}
+        </div>
         <div class="actions">
           <button class="btn ghost" data-act="check" ${busy ? "disabled" : ""}>${busy ? "Working…" : "Check again"}</button>
-          <button class="btn" data-act="get" ${busy ? "disabled" : ""}>Get it</button>
+          <button class="btn" data-act="get" ${busy ? "disabled" : ""}>${source === "auto" ? "Get it" : `Get from ${source === "usenet" ? "Usenet" : "Soulseek"}`}</button>
         </div>
-        <div class="note">Soulseek is searched when you press Get it (about 20 seconds).</div>
+        <div class="note">${SOURCE_NOTE[source]}</div>
       </div>` : ""}
       <div class="pill" data-act="toggle"><b>Flipside</b> ${summary}</div>`;
   }
 
   async function run(found) {
     const id = ++runId;
-    const state = { found: { ...found }, result: null, open: false, busy: true, message: "", note: "" };
+    const state = { found: { ...found }, result: null, open: false, busy: true, message: "", note: "", source: await savedSource() };
     const key = () => `${state.found.artist}|${state.found.album}`.toLowerCase();
     const paint = () => { if (id === runId) render(state); };
 
@@ -116,9 +135,12 @@
 
     const get = async () => {
       state.busy = true; state.message = ""; paint();
-      const reply = await send({ type: "get", ...state.found });
+      const reply = await send({ type: "get", ...state.found, source: state.source });
       state.busy = false;
-      if (reply.ok) { await markRequested(key()); state.note = "Sent to Flipside."; }
+      if (reply.ok) {
+        await markRequested(key());
+        state.note = state.source === "auto" ? "Sent to Flipside." : `Sent to Flipside (${state.source === "usenet" ? "Usenet" : "Soulseek"} only).`;
+      }
       else state.message = reply.error;
       paint();
     };
@@ -130,6 +152,14 @@
       mount().querySelectorAll("input[data-f]").forEach((input) => { state.found[input.dataset.f] = input.value.trim(); });
       if (act === "toggle") { state.open = !state.open; paint(); }
       else if (act === "close") { state.open = false; paint(); }
+      else if (act === "source") {
+        const picked = event.target.closest("[data-source]")?.dataset.source;
+        if (picked && picked !== state.source) {
+          state.source = picked; state.note = "";
+          await chrome.storage.local.set({ source: picked }); // remembered for the next page
+          paint();
+        }
+      }
       else if (act === "check") await check();
       else if (act === "get") await get();
     };
@@ -137,7 +167,11 @@
     const reply = await check();
     if (!reply.ok || id !== runId) return;
     const settings = (await send({ type: "settings" })).data;
-    const usable = ["deezer", "usenet"].some((k) => reply.data[k]?.state === "found");
+    // Automatic get only fires when the chosen source can deliver.
+    const usable =
+      state.source === "usenet" ? reply.data.usenet?.state === "found"
+      : state.source === "soulseek" ? reply.data.soulseek?.state === "online"
+      : ["deezer", "usenet"].some((k) => reply.data[k]?.state === "found");
     if (settings?.autoGet && usable && !(await wasRequested(key()))) await get();
   }
 

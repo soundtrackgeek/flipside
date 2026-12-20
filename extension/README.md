@@ -18,6 +18,10 @@ AllMusic and YouTube.
   bridge). Flipside only accepts requests that carry the token and an extension `Origin`.
 - `/check` reports Deezer (match + saved login), Usenet (best Prowlarr match) and whether Soulseek is online.
   `/get` makes Flipside open its Auto-get drawer for the album: Deezer, then Usenet, then Soulseek.
+- The panel's **Auto / Usenet only / Soulseek only** switch picks where **Get it** may download from; it is sent
+  to `/get` as `source` and remembered for the next page. With a single source the other providers are skipped,
+  and **Get albums automatically** only fires when that source looks usable (a confident Usenet match, or
+  Soulseek online).
 - Detection is best effort. The panel's artist and album fields are editable before you press **Get it**.
 
 ## Tests

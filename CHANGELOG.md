@@ -2,6 +2,11 @@
 
 All notable changes to Flipside are documented here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.18.0] - 2026-12-20
+
+### Added
+- **Pick the source in the browser extension.** The extension's panel has an **Auto · Usenet only · Soulseek only** switch above its buttons. Auto works as before (Deezer, then Usenet, then Soulseek); Usenet only and Soulseek only skip the other providers, so you can get an album from Usenet or Soulseek even when Deezer has it. The button reads **Get from Usenet** or **Get from Soulseek**, the choice is remembered between pages, and **Get albums automatically** follows it, firing only when the chosen source looks usable. The bridge's `/get` takes an optional `source` (`auto`, `usenet` or `soulseek`).
+
 ## [0.17.1] - 2026-12-13
 
 ### Fixed

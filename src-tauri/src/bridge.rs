@@ -4,7 +4,7 @@
 //! (`POST /check`) and "get it" (`POST /get`). Every request must carry the pairing token as a bearer token,
 //! a loopback `Host` header, and (when present) an extension `Origin`, so ordinary web pages cannot drive it.
 //! `/get` does not download anything itself: it emits an event and the UI runs the same Auto-get flow as the
-//! Auto-get button.
+//! Auto-get button, optionally limited to one provider (`"source": "usenet"` or `"soulseek"`).
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
@@ -184,6 +184,28 @@ struct AlbumQuery {
     album: String,
     #[serde(default)]
     year: Option<i32>,
+    /// `auto` (default), `usenet` or `soulseek`; only `/get` reads it.
+    #[serde(default)]
+    source: Option<String>,
+}
+
+/// What the extension asked for: the album, and which provider Auto-get may use.
+#[derive(Clone, Debug, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionGetRequest {
+    pub album: AlbumCard,
+    #[specta(type = crate::wire_enums::AutoGetSource)]
+    pub source: String,
+}
+
+/// Normalizes the requested source; anything unknown is an error rather than a silent fallback to Auto.
+fn parse_source(source: Option<&str>) -> Result<&'static str> {
+    match source.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        None | Some("") | Some("auto") => Ok("auto"),
+        Some("usenet") => Ok("usenet"),
+        Some("soulseek") => Ok("soulseek"),
+        Some(other) => anyhow::bail!("unknown source \"{other}\" (use auto, usenet or soulseek)"),
+    }
 }
 
 fn handle(app: &AppHandle, mut stream: TcpStream) -> Result<()> {
@@ -345,6 +367,7 @@ fn check(app: &AppHandle, query: &AlbumQuery) -> Result<Value> {
 fn get(app: &AppHandle, query: &AlbumQuery) -> Result<Value> {
     let artist = query.artist.trim();
     let album = query.album.trim();
+    let source = parse_source(query.source.as_deref())?;
     // Prefer the Deezer card (cover, track count, id); otherwise Auto-get still tries Usenet and Soulseek.
     let card = resolve(artist, album).ok().flatten().unwrap_or_else(|| AlbumCard {
         id: String::new(),
@@ -359,7 +382,7 @@ fn get(app: &AppHandle, query: &AlbumQuery) -> Result<Value> {
         track_count: None,
         explicit: false,
     });
-    crate::events::ExtensionGetRequested(card.clone())
+    crate::events::ExtensionGetRequested(ExtensionGetRequest { album: card.clone(), source: source.to_owned() })
         .emit(app)
         .map_err(|error| anyhow::anyhow!("Could not reach the Flipside window: {error}"))?;
     if let Some(window) = app.get_webview_window("main") {
@@ -367,7 +390,7 @@ fn get(app: &AppHandle, query: &AlbumQuery) -> Result<Value> {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
-    Ok(json!({ "started": true, "onDeezer": !card.id.is_empty(), "artist": card.artist, "album": card.title }))
+    Ok(json!({ "started": true, "onDeezer": !card.id.is_empty(), "source": source, "artist": card.artist, "album": card.title }))
 }
 
 #[cfg(test)]
@@ -379,6 +402,15 @@ mod tests {
         assert_eq!(simplify_title("OK Computer (Deluxe Edition)"), "OK Computer");
         assert_eq!(simplify_title("Kid A [2009 Remaster]"), "Kid A");
         assert_eq!(simplify_title("Songs (Of Love)"), "Songs (Of Love)");
+    }
+
+    #[test]
+    fn source_defaults_to_auto_and_rejects_unknown() {
+        assert_eq!(parse_source(None).unwrap(), "auto");
+        assert_eq!(parse_source(Some("")).unwrap(), "auto");
+        assert_eq!(parse_source(Some("Usenet")).unwrap(), "usenet");
+        assert_eq!(parse_source(Some(" soulseek ")).unwrap(), "soulseek");
+        assert!(parse_source(Some("deezer")).is_err());
     }
 
     #[test]

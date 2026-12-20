@@ -158,7 +158,13 @@ function Shell() {
       </div>
 
       {extensionAlbum ? (
-        <GetDrawer key={`${extensionAlbum.artist}|${extensionAlbum.title}`} album={extensionAlbum} autoStart onClose={clearExtensionAlbum} />
+        <GetDrawer
+          key={`${extensionAlbum.album.artist}|${extensionAlbum.album.title}|${extensionAlbum.source}`}
+          album={extensionAlbum.album}
+          only={extensionAlbum.source === "auto" ? null : extensionAlbum.source}
+          autoStart
+          onClose={clearExtensionAlbum}
+        />
       ) : null}
 
       <div className="toasts" aria-live="polite">

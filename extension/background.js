@@ -41,7 +41,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       case "check":
         return call("/check", "POST", { artist: message.artist, album: message.album, year: message.year ?? null }, token);
       case "get":
-        return call("/get", "POST", { artist: message.artist, album: message.album, year: message.year ?? null }, token);
+        return call("/get", "POST", { artist: message.artist, album: message.album, year: message.year ?? null, source: message.source || "auto" }, token);
       default:
         return { ok: false, code: "error", error: "Unknown message" };
     }

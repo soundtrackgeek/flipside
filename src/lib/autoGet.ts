@@ -84,6 +84,8 @@ async function pickSoulseek(album: AlbumCard): Promise<Candidate | null> {
 const USENET_CANDIDATES = 4;
 
 export type StepId = "deemix" | "usenet" | "soulseek";
+
+const STEP_LABEL: Record<StepId, string> = { deemix: "Deezer", usenet: "Usenet", soulseek: "Soulseek" };
 export type StepState = "pending" | "running" | "done" | "skipped" | "failed";
 
 export interface AutoDeps {
@@ -115,16 +117,23 @@ export async function resolveDiscovery(album: DiscoveryAlbum): Promise<AlbumCard
 
 /**
  * Tries each provider in order and stops at the first one that delivers: Deezer, then Usenet, then Soulseek.
- * `onStep` reports progress for each provider.
+ * With `only`, every other provider is skipped. `onStep` reports progress for each provider.
  */
 export async function autoGet(
   album: AlbumCard,
   deps: AutoDeps,
   onStep: (id: StepId, state: StepState, detail: string) => void = () => undefined,
+  only: StepId | null = null,
 ): Promise<AutoOutcome> {
+  const excluded = (id: StepId) => {
+    if (!only || only === id) return false;
+    onStep(id, "skipped", `Skipped: ${STEP_LABEL[only]} only`);
+    return true;
+  };
+
   // 1. Deezer
-  onStep("deemix", "running", "Checking your Deezer account...");
-  try {
+  if (!excluded("deemix")) try {
+    onStep("deemix", "running", "Checking your Deezer account...");
     const cred = album.id ? await commands.getDeemixCredentialStatus() : null;
     if (!album.id) {
       onStep("deemix", "skipped", "Not available on Deezer");
@@ -148,8 +157,8 @@ export async function autoGet(
   }
 
   // 2. Usenet
-  onStep("usenet", "running", "Searching Usenet...");
-  try {
+  if (!excluded("usenet")) try {
+    onStep("usenet", "running", "Searching Usenet...");
     const res = await commands.usenetSearch({ title: simplifyTitle(album.title), artist: album.artist, year: album.year, limit: 40 });
     const confident = [...res.results]
       .sort((a, b) => b.matchScore - a.matchScore || (b.grabs ?? 0) - (a.grabs ?? 0))
@@ -189,7 +198,9 @@ export async function autoGet(
 
   // 3. Soulseek
   const connection = deps.connection();
-  if (connection?.state !== "online") {
+  if (excluded("soulseek")) {
+    // Another provider was chosen.
+  } else if (connection?.state !== "online") {
     onStep("soulseek", "skipped", connection?.state === "unconfigured" ? "Soulseek is not set up" : `Soulseek is ${connection?.state ?? "offline"}`);
   } else {
     onStep("soulseek", "running", "Listening to the network (up to 20s)...");
@@ -216,5 +227,7 @@ export async function autoGet(
       onStep("soulseek", "failed", errorMessage(e));
     }
   }
-  return { via: null, message: "None of the providers could get this album. Try the individual tabs to pick a source by hand." };
+  return only
+    ? { via: null, message: `${STEP_LABEL[only]} could not get this album. Try its tab to pick a release by hand, or run Auto-get with every provider.` }
+    : { via: null, message: "None of the providers could get this album. Try the individual tabs to pick a source by hand." };
 }

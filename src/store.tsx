@@ -5,6 +5,7 @@ import type {
   ConnectionSnapshot,
   DeemixAlbumDownloadProgress,
   DiscoveryAlbum,
+  ExtensionGetRequest,
   TransferQueueSnapshot,
   UpdateSnapshot,
   UsenetTransferQueue,
@@ -96,8 +97,8 @@ interface AppState {
   batch: Batch | null;
   autoGetAll: (key: string, albums: DiscoveryAlbum[]) => void;
   stopBatch: () => void;
-  /** Album the browser extension asked Flipside to get; the shell opens Auto-get for it. */
-  extensionAlbum: AlbumCard | null;
+  /** Album the browser extension asked Flipside to get, and which provider to use; the shell opens Auto-get for it. */
+  extensionAlbum: ExtensionGetRequest | null;
   clearExtensionAlbum: () => void;
 }
 
@@ -117,7 +118,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const go = useCallback((next: Route) => setStack((s) => [...s.slice(-40), next]), []);
   const back = useCallback(() => setStack((s) => (s.length > 1 ? s.slice(0, -1) : s)), []);
 
-  const [extensionAlbum, setExtensionAlbum] = useState<AlbumCard | null>(null);
+  const [extensionAlbum, setExtensionAlbum] = useState<ExtensionGetRequest | null>(null);
   const clearExtensionAlbum = useCallback(() => setExtensionAlbum(null), []);
 
   const [toasts, setToasts] = useState<Toast[]>([]);

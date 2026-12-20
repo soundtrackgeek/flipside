@@ -18,6 +18,17 @@ pub enum AiKeySource {
     None,
 }
 
+/// Which provider an extension "Get it" may use: all of them in order, or just one.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+pub enum AutoGetSource {
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "usenet")]
+    Usenet,
+    #[serde(rename = "soulseek")]
+    Soulseek,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub enum AiQueryTarget {
     #[serde(rename = "search")]

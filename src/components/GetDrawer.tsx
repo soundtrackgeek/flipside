@@ -15,8 +15,12 @@ import { autoGet, group, type AutoOutcome, type Candidate, type StepId, type Ste
 export type Tab = "auto" | "deemix" | "usenet" | "soulseek";
 
 export default function GetDrawer({
-  album, onClose, initialTab = "auto", autoStart = false,
-}: { album: AlbumCard; onClose: () => void; initialTab?: Tab; autoStart?: boolean }) {
+  album, onClose, initialTab = "auto", autoStart = false, only = null,
+}: {
+  album: AlbumCard; onClose: () => void; initialTab?: Tab; autoStart?: boolean;
+  /** Limit Auto-get to one provider (the browser extension's Usenet / Soulseek choice). */
+  only?: StepId | null;
+}) {
   const [tab, setTab] = useState<Tab>(initialTab);
 
   useEffect(() => {
@@ -44,7 +48,7 @@ export default function GetDrawer({
           <button className={`tab${tab === "soulseek" ? " active" : ""}`} onClick={() => setTab("soulseek")}><Share2 size={15} /> Soulseek</button>
         </div>
         <div className="drawer-body">
-          {tab === "auto" ? <AutoTab album={album} autoStart={autoStart} /> : null}
+          {tab === "auto" ? <AutoTab album={album} autoStart={autoStart} only={only} /> : null}
           {tab === "deemix" ? <DeemixTab album={album} /> : null}
           {tab === "usenet" ? <UsenetTab album={album} /> : null}
           {tab === "soulseek" ? <SoulseekTab album={album} /> : null}
@@ -316,7 +320,7 @@ const INITIAL_STEPS: Step[] = [
   { id: "soulseek", label: "Soulseek", state: "pending", detail: "Best complete folder on the network" },
 ];
 
-function AutoTab({ album, autoStart }: { album: AlbumCard; autoStart: boolean }) {
+function AutoTab({ album, autoStart, only }: { album: AlbumCard; autoStart: boolean; only: StepId | null }) {
   const { startDeemix, setUsenet, setSoulseek, connection, go } = useApp();
   const [steps, setSteps] = useState<Step[]>(INITIAL_STEPS);
   const [running, setRunning] = useState(false);
@@ -333,10 +337,11 @@ function AutoTab({ album, autoStart }: { album: AlbumCard; autoStart: boolean })
       album,
       { startDeemix, setUsenet, setSoulseek, connection: () => connectionRef.current },
       (id, state, detail) => setSteps((s) => s.map((x) => (x.id === id ? { ...x, state, detail } : x))),
+      only,
     );
     setOutcome(result);
     setRunning(false);
-  }, [album, startDeemix, setUsenet, setSoulseek]);
+  }, [album, only, startDeemix, setUsenet, setSoulseek]);
 
   useEffect(() => {
     if (autoStart && !started.current) {
@@ -355,7 +360,9 @@ function AutoTab({ album, autoStart }: { album: AlbumCard; autoStart: boolean })
   return (
     <>
       <p className="page-sub" style={{ marginTop: 0 }}>
-        Flipside tries each provider in order and stops at the first one that delivers: Deezer, then Usenet, then Soulseek.
+        {only
+          ? `The browser extension asked for ${INITIAL_STEPS.find((s) => s.id === only)?.label} only, so the other providers are skipped.`
+          : "Flipside tries each provider in order and stops at the first one that delivers: Deezer, then Usenet, then Soulseek."}
       </p>
       {steps.map((s) => (
         <div className="result" key={s.id} style={{ gridTemplateColumns: "28px 1fr", alignItems: "center", opacity: s.state === "pending" || s.state === "skipped" ? 0.75 : 1 }}>
