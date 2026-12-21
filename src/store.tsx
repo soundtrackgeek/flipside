@@ -78,7 +78,7 @@ interface AppState {
   dismissToast: (id: number) => void;
 
   deemixJobs: DeemixJob[];
-  startDeemix: (album: AlbumCard, allowDuplicate?: boolean) => Promise<boolean>;
+  startDeemix: (album: AlbumCard, allowDuplicate?: boolean) => Promise<{ ok: boolean; message: string }>;
   clearDeemixJobs: () => void;
   usenet: UsenetTransferQueue;
   setUsenet: (queue: UsenetTransferQueue) => void;
@@ -142,12 +142,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const startDeemix = useCallback(
-    async (album: AlbumCard, allowDuplicate = false): Promise<boolean> => {
+    async (album: AlbumCard, allowDuplicate = false): Promise<{ ok: boolean; message: string }> => {
       // Tidal downloads go by the Tidal album id; the card's own id is Apple Music's.
       const deezerId = album.deezerId;
       if (!deezerId) {
         toast("error", `${album.title} wasn't found on Tidal`);
-        return false;
+        return { ok: false, message: "No matching Tidal album" };
       }
       const requestId = `fs-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
       const job: DeemixJob = {
@@ -180,7 +180,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
                   ...j,
                   status: "done",
                   phase: "complete",
-                  message: `${summary.trackCount} tracks saved`,
+                  message: [`${summary.trackCount} tracks saved`, summary.warning].filter(Boolean).join(" · "),
                   completed: summary.trackCount,
                   total: summary.trackCount,
                   destination: summary.destinationPath,
@@ -189,14 +189,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
           ),
         );
         toast("success", `Downloaded ${album.artist} — ${album.title}`);
-        return true;
+        return { ok: true, message: summary.warning || "Downloaded and tagged" };
       } catch (error) {
         const message = errorMessage(error);
         setDeemixJobs((jobs) =>
           jobs.map((j) => (j.requestId === requestId ? { ...j, status: "failed", message } : j)),
         );
         toast("error", message);
-        return false;
+        return { ok: false, message };
       }
     },
     [toast],

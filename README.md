@@ -77,7 +77,7 @@ FANART_TV=
 
 Run `./tools/setup-tidal.ps1` once with Python 3.12 or 3.13 and FFmpeg on PATH. Both apps share the helper environment, but each requires its own **Sign in to Tidal** in Settings. Approve the browser prompt and choose a download folder. The app stores its session in Windows Credential Manager. Sign out removes the local Tidal session. Old Tidal credentials are left untouched.
 
-The unofficial tidalapi client requests lossless audio. Only unencrypted FLAC is accepted. FFmpeg produces FLAC or MP3 at 128 or 320 kbps without a lower-quality retry. An unavailable track stops the album before it is published. Use only for music you have permission to save.
+The unofficial tidalapi client requests lossless audio. For MP3 output, **AAC fallback** allows FFmpeg to convert high-quality AAC when Tidal supplies it instead of FLAC. This lossy conversion is reported in the download summary. Turn fallback off to require lossless input. FLAC output always requires lossless input. Encrypted tracks are unsupported. An unavailable track stops the album before it is published. Use only for music you have permission to save.
 
 Default download folders are `Downloads\_Tidal`, `Downloads\_Usenet` and `Downloads\_SoulSeek`.
 

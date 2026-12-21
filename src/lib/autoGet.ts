@@ -89,7 +89,7 @@ const STEP_LABEL: Record<StepId, string> = { deemix: "Tidal", usenet: "Usenet", 
 export type StepState = "pending" | "running" | "done" | "skipped" | "failed";
 
 export interface AutoDeps {
-  startDeemix: (album: AlbumCard, allowDuplicate?: boolean) => Promise<boolean>;
+  startDeemix: (album: AlbumCard, allowDuplicate?: boolean) => Promise<{ ok: boolean; message: string }>;
   setUsenet: (queue: UsenetTransferQueue) => void;
   setSoulseek: (queue: TransferQueueSnapshot) => void;
   /** Read when the Soulseek step starts, so a long batch sees the current connection. */
@@ -160,11 +160,12 @@ export async function autoGet(
         return { via: "owned", message: "You already have this album, so nothing to do. Use the Tidal tab to download another copy." };
       }
       onStep("deemix", "running", "Downloading from Tidal...");
-      if (await deps.startDeemix(album)) {
-        onStep("deemix", "done", "Downloaded and tagged");
+      const result = await deps.startDeemix(album);
+      if (result.ok) {
+        onStep("deemix", "done", result.message);
         return { via: "deemix", message: "Got it from Tidal." };
       }
-      onStep("deemix", "failed", "Tidal download failed");
+      onStep("deemix", "failed", result.message);
     }
   } catch (e) {
     onStep("deemix", "failed", errorMessage(e));

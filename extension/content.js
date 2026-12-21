@@ -84,13 +84,24 @@
     const wrap = mount().querySelector(".wrap");
     const { found, result, open, busy, message, note, source } = state;
     const mark = (p) => (p ? MARK[p.state] || ["?", "no"] : ["…", "no"]);
+    const tidal = result?.deezer;
+    const matched = tidal?.state === "found";
+    const badge = (k) => {
+      if (k !== "deezer" || !matched) return mark(result[k]);
+      switch (tidal.verification?.status) {
+        case "lossless": return ["FLAC ✓", "ok"];
+        case "aac": return ["AAC", "warn"];
+        case "unavailable": return ["Limited", "warn"];
+        default: return ["Catalog", "warn"];
+      }
+    };
     const summary = result
-      ? PROVIDERS.map(([k, label]) => `<span class="${mark(result[k])[1]}">${label} ${mark(result[k])[0]}</span>`).join(" · ")
+      ? PROVIDERS.map(([k, label]) => `<span class="${badge(k)[1]}">${label} ${badge(k)[0]}</span>`).join(" · ")
       : message ? `<span class="err">${esc(message)}</span>` : busy ? "checking…" : "";
     const rows = result
       ? PROVIDERS.map(([k, label]) => {
-          const [m, cls] = mark(result[k]);
-          return `<div class="row"><span class="name">${label}</span><span class="${cls}">${m}</span><span class="detail">${esc(result[k]?.detail)}</span></div>`;
+          const [m, cls] = badge(k);
+          return `<div class="row"><span class="name">${label}</span><span class="${cls}">${m}</span><span class="detail">${esc(k === "deezer" && matched ? tidal.verification?.detail || "Catalog match. Audio quality not checked." : result[k]?.detail)}</span></div>`;
         }).join("")
       : "";
     wrap.innerHTML = `
@@ -99,6 +110,7 @@
         <label>Artist</label><input data-f="artist" value="${esc(found.artist)}" />
         <label>Album</label><input data-f="album" value="${esc(found.album)}" />
         ${rows}
+        ${matched ? `<button class="btn ghost" data-act="verify" ${busy ? "disabled" : ""}>${state.verifying ? "Checking Tidal tracks…" : "Verify lossless"}</button>` : ""}
         ${message && !result ? `<div class="note err">${esc(message)}</div>` : ""}
         ${note ? `<div class="note ok">${esc(note)}</div>` : ""}
         <div class="source" role="radiogroup" aria-label="Download from">
@@ -149,7 +161,19 @@
     mount().querySelector(".wrap").onclick = async (event) => {
       const act = event.target.closest("[data-act]")?.dataset.act;
       if (!act) return;
+      const previousKey = key();
       mount().querySelectorAll("input[data-f]").forEach((input) => { state.found[input.dataset.f] = input.value.trim(); });
+      if (key() !== previousKey) state.result = null;
+      if (act === "verify" && !state.busy) {
+        if (!state.result) await check();
+        const tidal = state.result?.deezer;
+        if (tidal?.state !== "found" || !tidal.id) return;
+        state.busy = true; state.verifying = true; paint();
+        const reply = await send({ type: "verifyTidal", ...state.found, tidalId: tidal.id });
+        tidal.verification = reply.ok ? reply.data : {status:"unknown", detail: "Not verified. " + reply.error};
+        state.busy = false; state.verifying = false; paint();
+        return;
+      }
       if (act === "toggle") { state.open = !state.open; paint(); }
       else if (act === "close") { state.open = false; paint(); }
       else if (act === "source") {

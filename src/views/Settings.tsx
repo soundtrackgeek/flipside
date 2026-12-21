@@ -144,7 +144,7 @@ function DeemixPanel({ settings, save }: { settings: AppSettings; save: (s: AppS
   }
 
   return (
-    <Panel icon={<Zap size={18} />} title="Tidal" desc="Sign in through your browser. MP3 files are converted from lossless FLAC with FFmpeg.">
+    <Panel icon={<Zap size={18} />} title="Tidal" desc="Sign in through your browser. AAC fallback allows lossy conversion to MP3. FLAC always requires lossless audio.">
       <div className="form">
         <Field label="Account" wide hint={status?.configured ? <span className="chip good"><Check size={11} /> stored securely</span> : <span className="chip warn">not set</span>}>
           <div className="row">
@@ -159,6 +159,14 @@ function DeemixPanel({ settings, save }: { settings: AppSettings; save: (s: AppS
             <option value="mp3_128">MP3 128</option>
             <option value="mp3_320">MP3 320</option>
             <option value="flac">FLAC</option>
+          </select>
+        </Field>
+        <Field label="AAC fallback">
+          <select disabled={draft.deemixDownloadQuality === "flac"}
+            value={draft.deemixDownloadQuality !== "flac" && draft.deemixDownloadFallback ? "allow" : "strict"}
+            onChange={(e) => setDraft({ ...draft, deemixDownloadFallback: e.target.value === "allow" })}>
+            <option value="allow">Allow AAC for MP3</option>
+            <option value="strict">Lossless input only</option>
           </select>
         </Field>
         <Field label="Folder layout">

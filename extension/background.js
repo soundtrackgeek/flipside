@@ -10,7 +10,7 @@ async function settings() {
 
 async function call(path, method, body, token) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 60000);
+  const timer = setTimeout(() => controller.abort(), path === "/verify-tidal" ? 300000 : 60000);
   try {
     const response = await fetch(BASE + path, {
       method,
@@ -38,6 +38,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         return { ok: true, data: { autoGet, hasToken: !!token } };
       case "ping":
         return call("/ping", "GET", null, token);
+      case "verifyTidal":
+        return call("/verify-tidal", "POST", { artist: message.artist, album: message.album, tidal_id: message.tidalId }, token);
       case "check":
         return call("/check", "POST", { artist: message.artist, album: message.album, year: message.year ?? null }, token);
       case "get":

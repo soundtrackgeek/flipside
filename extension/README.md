@@ -27,3 +27,7 @@ AllMusic and YouTube.
 ## Tests
 
 `cd extension/tests && npm install && npm test` runs the scraper tests against small HTML fixtures.
+
+### Tidal audio quality
+
+Reload the unpacked extension in Edge and refresh open music pages after updating Flipside. **Catalog** means a matching album was found. Choose **Verify lossless** to check track formats without downloading audio. **FLAC ✓** means every track returned a lossless manifest at check time. **AAC** identifies an album with at least one AAC track. Availability can change. Checking stops at the first non-lossless track or error.

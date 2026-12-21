@@ -419,6 +419,7 @@ pub fn download_album_for_app(
         &mut session,
         &mut album,
         &stage_path,
+        settings.deemix_download_fallback,
     )
         .and_then(|(cover_name, warning)| {
             if destination.exists() {
@@ -475,19 +476,8 @@ pub fn download_album_for_app(
                 app,
                 &input,
                 "complete",
-                &if summary.warning.is_some() {
-                    format!(
-                        "Downloaded and tagged {} tracks without album artwork: {}.",
-                        summary.track_count,
-                        quality_breakdown(&album)
-                    )
-                } else {
-                    format!(
-                        "Downloaded and tagged {} tracks: {}.",
-                        summary.track_count,
-                        quality_breakdown(&album)
-                    )
-                },
+                &format!("Downloaded and tagged {} tracks: {}. {}", summary.track_count,
+                    quality_breakdown(&album), summary.warning.as_deref().unwrap_or("")),
                 None,
                 summary.track_count,
                 summary.track_count,
@@ -519,6 +509,7 @@ fn download_album_to_stage(
     session: &mut crate::deemix::Worker,
     album: &mut AlbumMetadata,
     stage_path: &Path,
+    allow_aac: bool,
 ) -> Result<(Option<String>, Option<String>)> {
     emit_progress(
         app,
@@ -570,6 +561,7 @@ fn download_album_to_stage(
         }
     };
 
+    let mut aac_count = 0;
     let mut used_names = HashSet::new();
     for index in 0..album.tracks.len() {
         let completed = index;
@@ -587,7 +579,11 @@ fn download_album_to_stage(
         let file_name = unique_track_filename(track, album.disc_total, &mut used_names);
         let final_path = stage_path.join(&file_name);
         let part_path = stage_path.join(format!("{file_name}.part"));
-        session.call(json!({"op":"track","id":track.id,"path":part_path,"quality":track.download_quality.setting_value()}))?;
+        let source = session.call(json!({
+            "op": "track", "id": track.id, "path": part_path,
+            "quality": track.download_quality.setting_value(), "allowAac": allow_aac
+        })).map_err(|error| anyhow!("Track {} ({}): {error}", index + 1, track.title))?;
+        if source == "aac" { aac_count += 1; }
         emit_progress(
             app,
             input,
@@ -602,7 +598,11 @@ fn download_album_to_stage(
         fs::rename(&part_path, &final_path)
             .with_context(|| format!("Could not finalize {}", file_name))?;
     }
-    Ok((cover_name, artwork_warning))
+    let mut notes = artwork_warning.into_iter().collect::<Vec<_>>();
+    if aac_count > 0 {
+        notes.push(format!("AAC converted to MP3 on {aac_count} of {} tracks.", album.tracks.len()));
+    }
+    Ok((cover_name, (!notes.is_empty()).then(|| notes.join(" "))))
 }
 
 #[cfg(not(test))]
@@ -1430,4 +1430,25 @@ fn tidal_live_track() {
     }
     fs::remove_dir_all(dir).unwrap();
     result.unwrap();
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "Requires Tidal sign-in and downloads a single AAC track to temporary storage"]
+fn live_tidal_aac_fallback() {
+    let card = crate::deezer::resolve_album("Girls Aloud", "Out Of Control (Deluxe)").unwrap().unwrap();
+    let id = card.id.strip_prefix("t-").unwrap();
+    let (mut worker, _) = crate::deemix::Worker::connect().unwrap();
+    let check = worker.call(serde_json::json!({"op":"verify","id":id})).unwrap();
+    println!("{}: {check}", card.title);
+    assert_eq!(check["status"], "aac");
+    let index = check["detail"].as_str().unwrap().split_whitespace().nth(1).unwrap().parse::<usize>().unwrap() - 1;
+    let album: AlbumMetadata = serde_json::from_value(worker.call(serde_json::json!({"op":"album","id":id})).unwrap()).unwrap();
+    let track = &album.tracks[index];
+    let path = std::env::temp_dir().join(format!("tidal-aac-{}.mp3.part",std::process::id()));
+    let result = worker.call(serde_json::json!({"op":"track","id":track.id,"path":path,"quality":"mp3_320","allowAac":true})).unwrap();
+    let probe = std::process::Command::new("ffprobe").args(["-v","error","-select_streams","a:0","-show_entries","stream=codec_name,bit_rate","-of","csv=p=0"]).arg(&path).output().unwrap();
+    fs::remove_file(path).unwrap();
+    assert_eq!(result, "aac");
+    assert_eq!(String::from_utf8_lossy(&probe.stdout).trim(), "mp3,320000");
 }

@@ -2,6 +2,13 @@
 
 All notable changes to Flipside are documented here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.21.0] - 2026-12-21
+
+### Added
+
+- Tidal can use high-quality AAC for individual MP3 tracks when lossless audio is unavailable. The existing fallback preference controls this. FLAC stays lossless.
+- Auto shows the failed track and reason. The browser extension separates catalog matches from on-demand verification of all track formats.
+
 ## [0.20.0] - 2026-12-21
 
 ### Changed

@@ -58,13 +58,26 @@ def album_data(album):
                 disc_total=max(t["disc_number"] for t in rows), tracks=rows)
 
 
-def save_audio(track, path, quality):
+def source_format(track):
     stream = track.get_stream()
     manifest = stream.get_stream_manifest()
     if manifest.is_encrypted:
         raise Failure("Encrypted Tidal audio is unsupported.")
-    if stream.audio_quality not in ("LOSSLESS", "HI_RES_LOSSLESS") or "flac" not in manifest.get_codecs().lower():
-        raise Failure(f"Tidal returned {stream.audio_quality} / {manifest.get_codecs()} instead of lossless FLAC.")
+    codec = manifest.get_codecs().upper().split(".")[0]
+    if stream.audio_quality in ("LOSSLESS", "HI_RES_LOSSLESS") and codec == "FLAC":
+        return manifest, "flac"
+    if stream.audio_quality == "HIGH" and codec in ("MP4A", "AAC"):
+        return manifest, "aac"
+    raise Failure(f"Unsupported Tidal format {stream.audio_quality} / {codec}.")
+
+
+def save_audio(track, path, quality, allow_aac=False):
+    manifest, source_kind = source_format(track)
+    if source_kind == "aac":
+        if quality not in ("mp3_128", "mp3_320"):
+            raise Failure("Tidal supplied AAC. FLAC requires a lossless source.")
+        if not allow_aac:
+            raise Failure("Tidal supplied AAC. Enable AAC fallback in Settings to convert it to MP3.")
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise Failure("Install FFmpeg and restart the app to process Tidal audio.")
@@ -82,7 +95,10 @@ def save_audio(track, path, quality):
     codec = (["-c:a", "flac", "-f", "flac"] if quality == "flac" else
              ["-c:a", "libmp3lame", "-b:a", quality.split("_")[1] + "k", "-f", "mp3"])
     with source.open("rb") as file:
-        container = "flac" if file.read(4) == b"fLaC" else "mov"
+        header = file.read(4)
+        container = "flac" if header == b"fLaC" else "mov"
+        if source_kind == "aac" and header.startswith((b"ID3", bytes([255]))):
+            container = "aac"
     result = subprocess.run([ffmpeg, "-nostdin", "-n", "-v", "error", "-xerror",
                              "-protocol_whitelist", "file", "-f", container,
                              "-i", str(source), "-map", "0:a:0", "-map_metadata", "-1", *codec, str(path)],
@@ -93,6 +109,9 @@ def save_audio(track, path, quality):
     audio = File(path)
     if audio is None or not audio.info or abs(audio.info.length - track.duration) > 2:
         raise Failure("The downloaded audio length did not match the Tidal track.")
+
+
+    return source_kind
 
 
 def run(req):
@@ -113,9 +132,18 @@ def run(req):
         return {"data": [card(a) for a in albums]}
     elif op == "album":
         return album_data(session.album(req["id"]))
+    elif op == "verify":
+        album = album_data(session.album(req["id"]))
+        for index, row in enumerate(album["tracks"], 1):
+            try:
+                _, kind = source_format(tracks[row["id"]])
+            except Failure as error:
+                return dict(status="unavailable", detail=f"Track {index}: {error}")
+            if kind == "aac":
+                return dict(status="aac", detail=f"Track {index} returned AAC. Full album is not lossless.")
+        return dict(status="lossless", detail=f"Verified FLAC on all {len(album['tracks'])} tracks.")
     elif op == "track":
-        save_audio(tracks[req["id"]], Path(req["path"]), req["quality"])
-        return True
+        return save_audio(tracks[req["id"]], Path(req["path"]), req["quality"], req.get("allowAac", False))
     else:
         raise Failure("Unknown Tidal operation.")
     return dict(user=str(session.user.id), country=session.country_code)

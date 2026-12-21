@@ -180,6 +180,8 @@ fn respond(stream: &mut TcpStream, status: &str, origin: Option<&str>, body: &Va
 
 #[derive(Deserialize)]
 struct AlbumQuery {
+    #[serde(default)]
+    tidal_id: Option<String>,
     artist: String,
     album: String,
     #[serde(default)]
@@ -256,6 +258,7 @@ fn handle(app: &AppHandle, mut stream: TcpStream) -> Result<()> {
 
     let result = match request.path.as_str() {
         "/check" => check(app, &query),
+        "/verify-tidal" => verify_tidal(query.tidal_id.as_deref().unwrap_or_default()),
         "/get" => get(app, &query),
         _ => return respond(&mut stream, "404 Not Found", origin, &json!({ "error": "unknown route" })),
     };
@@ -312,6 +315,13 @@ fn resolve(
     Ok(None)
 }
 
+fn verify_tidal(album_id: &str) -> Result<Value> {
+    let id = album_id.strip_prefix("t-").context("Invalid Tidal album ID")?;
+    anyhow::ensure!(!id.is_empty() && id.len() <= 20 && id.bytes().all(|c| c.is_ascii_digit()), "Invalid Tidal album ID");
+    let (mut worker, _) = crate::deemix::Worker::connect()?;
+    worker.call(json!({"op":"verify","id":id}))
+}
+
 fn check(app: &AppHandle, query: &AlbumQuery) -> Result<Value> {
     let artist = query.artist.trim();
     let album = query.album.trim();
@@ -322,7 +332,7 @@ fn check(app: &AppHandle, query: &AlbumQuery) -> Result<Value> {
             let arl = crate::deemix::credential_status().map(|s| s.configured).unwrap_or(false);
             json!({
                 "state": if arl { "found" } else { "needs-login" },
-                "detail": if arl { format!("{} - {}", card.artist, card.title) } else { "On Tidal, but sign in to Tidal first".to_owned() },
+                "detail": if arl { format!("Catalog match: {} - {}. Audio unverified.", card.artist, card.title) } else { "On Tidal, but sign in to Tidal first".to_owned() },
                 "id": card.id, "cover": card.cover, "tracks": card.track_count, "year": card.year,
             })
         }
