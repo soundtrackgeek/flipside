@@ -28,6 +28,8 @@ pub struct AppSettings {
     pub excluded_genres: Vec<String>,
     /// The window's X button hides Flipside to the system tray instead of quitting.
     pub close_to_tray: bool,
+    /// Apple Music storefront for the Discover charts and the catalog ("us", "gb", "no", ...).
+    pub chart_country: String,
 }
 
 impl Default for AppSettings {
@@ -44,6 +46,7 @@ impl Default for AppSettings {
             hide_owned: true,
             excluded_genres: Vec::new(),
             close_to_tray: true,
+            chart_country: "us".to_owned(),
         }
     }
 }
@@ -66,6 +69,7 @@ impl AppSettings {
         self.library_db_path = self.library_db_path.trim().to_owned();
         self.musicbrainz_cache_path = self.musicbrainz_cache_path.trim().to_owned();
         self.musicbrainz_overlay_path = self.musicbrainz_overlay_path.trim().to_owned();
+        self.chart_country = crate::apple::normalize_country(&self.chart_country);
         let mut seen = std::collections::HashSet::new();
         self.excluded_genres = self
             .excluded_genres

@@ -1,9 +1,12 @@
 //! The "store" side of Flipside: browsing and searching music metadata.
 //!
-//! Deezer's public API (no key needed) powers charts, new releases, search and
-//! discographies. Last.fm, Fanart.tv and Discogs enrich artist and album pages when
-//! their keys are configured. Responses are normalised into small typed structs and
-//! cached in memory so navigation feels instant.
+//! Apple Music (`apple.rs`, no key needed) powers charts, search and album and artist pages;
+//! artist discographies come from MusicBrainz (`meta.rs`). Last.fm, Fanart.tv and Discogs
+//! enrich artist and album pages when their keys are configured. Responses are normalised
+//! into small typed structs and cached in memory so navigation feels instant.
+//!
+//! Deezer's public API used to do all of this. It closes in January 2027; the only Deezer
+//! call left is finding an album's Deezer id for the Deezer download step (`deezer.rs`).
 
 use anyhow::{anyhow, Context, Result};
 use serde::Serialize;
@@ -12,16 +15,24 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::identity::{edition_title_key, loose_artist_key};
-use crate::{keys, library};
+use crate::identity::{credit_keys, edition_title_key, loose_artist_key};
+use crate::{apple, keys, library};
 
-const DEEZER: &str = "https://api.deezer.com";
 const CACHE_TTL: Duration = Duration::from_secs(600);
 
 type Cache = HashMap<String, (Instant, Value)>;
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
 
 pub(crate) fn cached_get(url: &str, query: &[(&str, &str)]) -> Result<Value> {
+    cached_get_with(url, query, || Ok(()))
+}
+
+/// Like `cached_get`, but runs `before_fetch` (a rate limiter) only when the network is used.
+pub(crate) fn cached_get_with(
+    url: &str,
+    query: &[(&str, &str)],
+    before_fetch: impl FnOnce() -> Result<()>,
+) -> Result<Value> {
     let key = format!(
         "{url}?{}",
         query.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&")
@@ -35,6 +46,7 @@ pub(crate) fn cached_get(url: &str, query: &[(&str, &str)]) -> Result<Value> {
             return Ok(value);
         }
     }
+    before_fetch()?;
     // MusicBrainz and Discogs reject anonymous clients: always identify ourselves.
     let mut request = crate::http::get(url)
         .timeout(Duration::from_secs(12))
@@ -64,15 +76,6 @@ fn host(url: &str) -> String {
         .unwrap_or_default()
 }
 
-fn deezer(path: &str, query: &[(&str, &str)]) -> Result<Value> {
-    let value = cached_get(&format!("{DEEZER}{path}"), query)?;
-    if let Some(error) = value.get("error") {
-        let message = error.get("message").and_then(Value::as_str).unwrap_or("Deezer error");
-        return Err(anyhow!("Deezer: {message}"));
-    }
-    Ok(value)
-}
-
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -80,6 +83,7 @@ fn deezer(path: &str, query: &[(&str, &str)]) -> Result<Value> {
 #[derive(Clone, Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AlbumCard {
+    /// The catalog (Apple Music) id; empty for an album the catalog doesn't have.
     pub id: String,
     pub title: String,
     pub artist: String,
@@ -91,6 +95,8 @@ pub struct AlbumCard {
     pub kind: String,
     pub track_count: Option<u32>,
     pub explicit: bool,
+    /// The Deezer album id, when already known. The Deezer download step looks it up otherwise.
+    pub deezer_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, specta::Type)]
@@ -127,13 +133,21 @@ pub struct Genre {
 
 #[derive(Clone, Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
+pub struct GenreShelf {
+    pub genre: Genre,
+    pub albums: Vec<AlbumCard>,
+}
+
+#[derive(Clone, Debug, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 pub struct HomeFeed {
-    pub picks: Vec<AlbumCard>,
-    pub new_releases: Vec<AlbumCard>,
+    /// Apple storefront the charts come from ("us", "no", ...).
+    pub country: String,
     pub chart_albums: Vec<AlbumCard>,
     pub top_artists: Vec<ArtistCard>,
-    pub top_tracks: Vec<TrackRow>,
     pub genres: Vec<Genre>,
+    /// Top albums of a few genres, one rail each.
+    pub genre_shelves: Vec<GenreShelf>,
 }
 
 #[derive(Clone, Debug, Serialize, specta::Type)]
@@ -193,7 +207,7 @@ pub struct AlbumEnrichment {
 }
 
 // ---------------------------------------------------------------------------
-// Normalisers
+// Helpers
 // ---------------------------------------------------------------------------
 
 fn text(value: &Value, key: &str) -> String {
@@ -204,99 +218,14 @@ fn text(value: &Value, key: &str) -> String {
     }
 }
 
-fn id_of(value: &Value) -> String {
-    text(value, "id")
-}
-
-fn year_of(date: &str) -> Option<i32> {
-    date.get(..4).and_then(|y| y.parse().ok()).filter(|y| *y > 1900)
-}
-
-fn first_non_empty(v: &Value, keys: &[&str]) -> String {
-    keys.iter().map(|k| text(v, k)).find(|s| !s.is_empty()).unwrap_or_default()
-}
-
-fn album_card(v: &Value, fallback_artist: Option<&Value>) -> Option<AlbumCard> {
-    let id = id_of(v);
-    if id.is_empty() {
-        return None;
-    }
-    let artist = v.get("artist").or(fallback_artist);
-    let release_date = Some(text(v, "release_date")).filter(|d| !d.is_empty());
-    let cover = first_non_empty(v, &["cover_big", "cover_medium", "cover"]);
-    let cover_large = first_non_empty(v, &["cover_xl", "cover_big", "cover_medium"]);
-    Some(AlbumCard {
-        id,
-        title: text(v, "title"),
-        artist: artist.map(|a| text(a, "name")).unwrap_or_default(),
-        artist_id: artist.map(id_of).filter(|s| !s.is_empty()),
-        cover,
-        cover_large,
-        year: release_date.as_deref().and_then(year_of),
-        release_date,
-        kind: text(v, "record_type"),
-        track_count: v.get("nb_tracks").and_then(Value::as_u64).map(|n| n as u32),
-        explicit: v.get("explicit_lyrics").and_then(Value::as_bool).unwrap_or(false),
-    })
-}
-
-fn items(v: Option<&Value>) -> &[Value] {
-    v.and_then(|v| v.get("data").or(Some(v)))
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[])
-}
-
 /// Lists never show albums you already own (when "hide owned" is on).
-fn album_cards(v: Option<&Value>, fallback_artist: Option<&Value>) -> Vec<AlbumCard> {
-    items(v)
-        .iter()
-        .filter_map(|x| album_card(x, fallback_artist))
-        .filter(|a| !library::should_hide(&a.artist, &a.title))
-        .collect()
+fn visible(albums: Vec<AlbumCard>) -> Vec<AlbumCard> {
+    albums.into_iter().filter(|a| !library::should_hide(&a.artist, &a.title)).collect()
 }
 
-fn artist_card(v: &Value) -> Option<ArtistCard> {
-    let id = id_of(v);
-    if id.is_empty() {
-        return None;
-    }
-    Some(ArtistCard {
-        id,
-        name: text(v, "name"),
-        picture: first_non_empty(v, &["picture_xl", "picture_big", "picture_medium"]),
-        fans: v.get("nb_fan").and_then(Value::as_u64).map(|n| n as u32),
-    })
-}
-
-fn artist_cards(v: Option<&Value>) -> Vec<ArtistCard> {
-    items(v).iter().filter_map(artist_card).collect()
-}
-
-fn track_row(v: &Value) -> Option<TrackRow> {
-    let id = id_of(v);
-    if id.is_empty() {
-        return None;
-    }
-    let album = v.get("album");
-    Some(TrackRow {
-        id,
-        title: text(v, "title"),
-        artist: v.get("artist").map(|a| text(a, "name")).unwrap_or_default(),
-        duration_seconds: v.get("duration").and_then(Value::as_u64).unwrap_or(0) as u32,
-        disc: v.get("disk_number").and_then(Value::as_u64).unwrap_or(1) as u32,
-        position: v.get("track_position").and_then(Value::as_u64).unwrap_or(0) as u32,
-        explicit: v.get("explicit_lyrics").and_then(Value::as_bool).unwrap_or(false),
-        album_id: album.map(id_of).filter(|s| !s.is_empty()),
-        album_title: album.map(|a| text(a, "title")).filter(|s| !s.is_empty()),
-        cover: album.map(|a| text(a, "cover_medium")).filter(|s| !s.is_empty()),
-    })
-}
-
-fn track_rows(v: Option<&Value>) -> Vec<TrackRow> {
-    items(v)
-        .iter()
-        .filter_map(track_row)
+fn visible_tracks(tracks: Vec<TrackRow>) -> Vec<TrackRow> {
+    tracks
+        .into_iter()
         .filter(|t| t.album_title.as_deref().is_none_or(|album| !library::should_hide(&t.artist, album)))
         .collect()
 }
@@ -309,48 +238,60 @@ fn clean_id(id: &str) -> Result<&str> {
     }
 }
 
+/// Whether a catalog credit ("Tim Atack & Jeremy Birchall") is the artist we want ("Tim Atack").
+fn artist_matches(found: &str, wanted: &str) -> bool {
+    let wanted_key = loose_artist_key(wanted);
+    loose_artist_key(found) == wanted_key
+        || credit_keys(found).first().is_some_and(|lead| *lead == wanted_key || loose_artist_key(lead) == wanted_key)
+}
+
 // ---------------------------------------------------------------------------
-// Deezer-backed queries
+// Catalog queries (Apple Music)
 // ---------------------------------------------------------------------------
 
-type Joined = std::thread::Result<Result<Value>>;
+type Joined<T> = std::thread::Result<Result<T>>;
 
-fn joined(result: Joined, what: &str) -> Result<Value> {
+fn joined<T>(result: Joined<T>, what: &str) -> Result<T> {
     result.map_err(|_| anyhow!("{what} task failed"))?
 }
 
+/// Genres shown as their own rail on Discover (Soundtrack, Electronic, Alternative, Rock).
+const HOME_SHELVES: [&str; 4] = ["16", "7", "20", "21"];
+
 pub fn home() -> Result<HomeFeed> {
-    // Independent calls run side by side so the first screen is quick.
-    let (chart, releases, picks, genres) = std::thread::scope(|scope| {
-        let chart = scope.spawn(|| deezer("/chart", &[("limit", "40")]));
-        let releases = scope.spawn(|| deezer("/editorial/0/releases", &[("limit", "40")]));
-        let picks = scope.spawn(|| deezer("/editorial/0/selection", &[]));
-        let genres = scope.spawn(|| deezer("/genre", &[]));
-        (chart.join(), releases.join(), picks.join(), genres.join())
+    // Independent feeds load side by side so the first screen is quick.
+    let (chart, artists, shelves) = std::thread::scope(|scope| {
+        let chart = scope.spawn(|| apple::chart_albums(60));
+        let artists = scope.spawn(|| apple::chart_artists(16));
+        let shelves: Vec<_> = HOME_SHELVES
+            .iter()
+            .map(|id| (*id, scope.spawn(move || apple::genre_chart(id, 40))))
+            .collect();
+        let shelves: Vec<_> = shelves.into_iter().map(|(id, task)| (id, task.join())).collect();
+        (chart.join(), artists.join(), shelves)
     });
-    let chart = joined(chart, "chart")?;
-    let releases = joined(releases, "releases").ok();
-    let picks = joined(picks, "picks").ok();
-    let genres = joined(genres, "genre").ok();
-    let genres = items(genres.as_ref())
-        .iter()
-        .filter(|g| id_of(g) != "0")
-        .map(|g| Genre { id: id_of(g), name: text(g, "name"), picture: text(g, "picture_medium") })
+    let chart_albums = visible(joined(chart, "chart")?);
+    let genres = apple::genres();
+    let genre_shelves = shelves
+        .into_iter()
+        .filter_map(|(id, result)| {
+            let albums = visible(joined(result, "genre chart").ok()?);
+            let genre = genres.iter().find(|g| g.id == id)?.clone();
+            (!albums.is_empty()).then_some(GenreShelf { genre, albums })
+        })
         .collect();
     Ok(HomeFeed {
-        picks: album_cards(picks.as_ref(), None),
-        new_releases: album_cards(releases.as_ref(), None),
-        chart_albums: album_cards(chart.get("albums"), None),
-        top_artists: artist_cards(chart.get("artists")),
-        top_tracks: track_rows(chart.get("tracks")),
+        country: apple::country(),
+        chart_albums,
+        top_artists: joined(artists, "chart artists").unwrap_or_default(),
         genres,
+        genre_shelves,
     })
 }
 
 pub fn genre_albums(id: &str) -> Result<Vec<AlbumCard>> {
     let id = clean_id(id)?;
-    let value = deezer(&format!("/chart/{id}/albums"), &[("limit", "60")])?;
-    Ok(album_cards(Some(&value), None))
+    Ok(visible(apple::genre_chart(id, 100)?))
 }
 
 pub fn search(query: &str) -> Result<SearchResults> {
@@ -359,72 +300,87 @@ pub fn search(query: &str) -> Result<SearchResults> {
         return Ok(SearchResults { query: String::new(), albums: vec![], artists: vec![], tracks: vec![] });
     }
     let (albums, artists, tracks) = std::thread::scope(|scope| {
-        let albums = scope.spawn(|| deezer("/search/album", &[("q", query), ("limit", "48")]));
-        let artists = scope.spawn(|| deezer("/search/artist", &[("q", query), ("limit", "12")]));
-        let tracks = scope.spawn(|| deezer("/search/track", &[("q", query), ("limit", "12")]));
+        let albums = scope.spawn(|| apple::search_albums(query, 48));
+        let artists = scope.spawn(|| apple::search_artists(query, 12));
+        let tracks = scope.spawn(|| apple::search_tracks(query, 12));
         (albums.join(), artists.join(), tracks.join())
     });
-    let albums = joined(albums, "album search")?;
-    let artists = joined(artists, "artist search").ok();
-    let tracks = joined(tracks, "track search").ok();
     Ok(SearchResults {
         query: query.to_owned(),
-        albums: album_cards(Some(&albums), None),
-        artists: artist_cards(artists.as_ref()),
-        tracks: track_rows(tracks.as_ref()),
+        albums: visible(joined(albums, "album search")?),
+        artists: joined(artists, "artist search").unwrap_or_default(),
+        tracks: visible_tracks(joined(tracks, "track search").unwrap_or_default()),
     })
 }
 
 pub fn album(id: &str) -> Result<AlbumDetail> {
     let id = clean_id(id)?;
-    let v = deezer(&format!("/album/{id}"), &[])?;
-    let card = album_card(&v, None).context("Album not found")?;
-    let tracks_value = deezer(&format!("/album/{id}/tracks"), &[("limit", "200")]).ok();
-    let mut tracks = track_rows(tracks_value.as_ref().or_else(|| v.get("tracks")));
+    let found = apple::album(id)?;
+    let mut tracks = found.tracks;
     for (index, track) in tracks.iter_mut().enumerate() {
         if track.position == 0 {
             track.position = (index + 1) as u32;
         }
-        track.album_id = Some(card.id.clone());
+        track.album_id = Some(found.album.id.clone());
     }
     Ok(AlbumDetail {
-        label: Some(text(&v, "label")).filter(|s| !s.is_empty()),
-        genres: items(v.get("genres"))
-            .iter()
-            .map(|x| text(x, "name"))
-            .filter(|s| !s.is_empty())
-            .collect(),
-        duration_seconds: v.get("duration").and_then(Value::as_u64).unwrap_or(0) as u32,
-        fans: v.get("fans").and_then(Value::as_u64).map(|n| n as u32),
-        upc: Some(text(&v, "upc")).filter(|s| !s.is_empty()),
-        album: card,
+        label: found.label,
+        genres: found.genre.into_iter().collect(),
+        duration_seconds: tracks.iter().map(|t| t.duration_seconds).sum(),
+        fans: None,
+        upc: None,
+        album: found.album,
         tracks,
     })
 }
 
+/// An artist and the releases Apple lists for them (newest first). The page shows MusicBrainz's
+/// studio albums first and only falls back to these; similar artists come from Last.fm.
 pub fn artist(id: &str) -> Result<ArtistDetail> {
     let id = clean_id(id)?;
-    let (info, albums, related, top) = std::thread::scope(|scope| {
-        let info = scope.spawn(|| deezer(&format!("/artist/{id}"), &[]));
-        let albums = scope.spawn(|| deezer(&format!("/artist/{id}/albums"), &[("limit", "120")]));
-        let related = scope.spawn(|| deezer(&format!("/artist/{id}/related"), &[("limit", "14")]));
-        let top = scope.spawn(|| deezer(&format!("/artist/{id}/top"), &[("limit", "10")]));
-        (info.join(), albums.join(), related.join(), top.join())
-    });
-    let info = joined(info, "artist")?;
-    let artist = artist_card(&info).context("Artist not found")?;
-    let albums = joined(albums, "albums").ok();
-    let related = joined(related, "related").ok();
-    let top = joined(top, "top tracks").ok();
-    let mut cards = album_cards(albums.as_ref(), Some(&info));
-    // Newest first; Deezer's own order is arbitrary.
-    cards.sort_by(|a, b| b.release_date.cmp(&a.release_date));
-    Ok(ArtistDetail {
-        artist,
-        albums: cards,
-        related: artist_cards(related.as_ref()),
-        top_tracks: track_rows(top.as_ref()),
-    })
+    let (artist, albums) = apple::artist(id)?;
+    Ok(ArtistDetail { artist, albums: visible(albums), related: vec![], top_tracks: vec![] })
+}
+
+/// The catalog artist with exactly this name (Apple ranks the best-known one first).
+pub fn resolve_artist(name: &str) -> Result<Option<ArtistCard>> {
+    let wanted = loose_artist_key(name);
+    Ok(apple::search_artists(name, 10)?.into_iter().find(|a| loose_artist_key(&a.name) == wanted))
+}
+
+/// Finds the catalog album matching a MusicBrainz/Discogs release so it can be opened.
+///
+/// Albums often share their title with their lead single, so every title match is ranked rather
+/// than taking the first one (see `best_album_match`). A miss opens the Get drawer instead, where
+/// Usenet and Soulseek search by artist and title.
+pub fn resolve_album(artist: &str, title: &str) -> Result<Option<AlbumCard>> {
+    let wanted_title = edition_title_key(title);
+    let found = apple::search_albums(&format!("{artist} {title}"), 25)?;
+    Ok(best_album_match(
+        found
+            .into_iter()
+            .filter(|a| artist_matches(&a.artist, artist) && edition_title_key(&a.title) == wanted_title),
+    ))
+}
+
+/// Picks the most album-like card among title matches, or none when every match is a single.
+pub(crate) fn best_album_match(cards: impl Iterator<Item = AlbumCard>) -> Option<AlbumCard> {
+    fn rank(kind: &str) -> u8 {
+        match kind.to_ascii_lowercase().as_str() {
+            "album" => 3,
+            "ep" | "compile" => 2,
+            "" => 1,
+            _ => 0,
+        }
+    }
+    cards
+        .filter(|a| !a.kind.eq_ignore_ascii_case("single"))
+        // A genuine album can be one long track, so the track floor is only for EPs and untyped releases.
+        .filter(|a| rank(&a.kind) == 3 || a.track_count.is_none_or(|n| n >= 3))
+        .enumerate()
+        // Ties keep the provider's order (earlier = more relevant), hence the reversed index.
+        .max_by_key(|(index, a)| (rank(&a.kind), a.track_count.unwrap_or(0), std::cmp::Reverse(*index)))
+        .map(|(_, a)| a)
 }
 
 // ---------------------------------------------------------------------------
@@ -449,65 +405,6 @@ fn strip_html(input: &str) -> String {
 
 pub(crate) fn lastfm_json(method: &str, params: &[(&str, &str)]) -> Option<Value> {
     lastfm(method, params)
-}
-
-/// The Deezer artist with exactly this name (the most popular one if several share it).
-pub fn resolve_artist(name: &str) -> Result<Option<ArtistCard>> {
-    let wanted = loose_artist_key(name);
-    let value = deezer("/search/artist", &[("q", name), ("limit", "10")])?;
-    Ok(items(Some(&value))
-        .iter()
-        .filter_map(artist_card)
-        .filter(|a| loose_artist_key(&a.name) == wanted)
-        .max_by_key(|a| a.fans.unwrap_or(0)))
-}
-
-/// Finds the Deezer album matching a MusicBrainz/Discogs release so it can be opened and downloaded.
-///
-/// Albums often share their title with their lead single, and Deezer's search tends to list the single
-/// first, so every title match is ranked rather than taking the first one: full albums beat EPs and
-/// compilations, more tracks beat fewer, and singles (or a non-album release with one or two tracks)
-/// are never returned. A miss makes Auto-get fall through to Usenet and Soulseek instead of saving a single.
-pub fn resolve_album(artist: &str, title: &str) -> Result<Option<AlbumCard>> {
-    let wanted_artist = loose_artist_key(artist);
-    let wanted_title = edition_title_key(title);
-    let queries = [
-        format!("artist:\"{}\" album:\"{}\"", artist.replace('"', ""), title.replace('"', "")),
-        format!("{artist} {title}"),
-    ];
-    for query in queries {
-        let value = deezer("/search/album", &[("q", query.as_str()), ("limit", "20")])?;
-        let found = best_album_match(
-            items(Some(&value))
-                .iter()
-                .filter_map(|x| album_card(x, None))
-                .filter(|a| loose_artist_key(&a.artist) == wanted_artist && edition_title_key(&a.title) == wanted_title),
-        );
-        if found.is_some() {
-            return Ok(found);
-        }
-    }
-    Ok(None)
-}
-
-/// Picks the most album-like card among title matches, or none when every match is a single.
-fn best_album_match(cards: impl Iterator<Item = AlbumCard>) -> Option<AlbumCard> {
-    fn rank(kind: &str) -> u8 {
-        match kind.to_ascii_lowercase().as_str() {
-            "album" => 3,
-            "ep" | "compile" => 2,
-            "" => 1,
-            _ => 0,
-        }
-    }
-    cards
-        .filter(|a| !a.kind.eq_ignore_ascii_case("single"))
-        // A genuine album can be one long track, so the track floor is only for EPs and untyped releases.
-        .filter(|a| rank(&a.kind) == 3 || a.track_count.is_none_or(|n| n >= 3))
-        .enumerate()
-        // Ties keep Deezer's order (earlier = more relevant), hence the reversed index.
-        .max_by_key(|(index, a)| (rank(&a.kind), a.track_count.unwrap_or(0), std::cmp::Reverse(*index)))
-        .map(|(_, a)| a)
 }
 
 fn lastfm(method: &str, params: &[(&str, &str)]) -> Option<Value> {
@@ -643,37 +540,39 @@ pub fn album_enrichment(artist: &str, title: &str) -> Result<AlbumEnrichment> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn year_parses_only_plausible_values() {
-        assert_eq!(year_of("2019-04-05"), Some(2019));
-        assert_eq!(year_of("0000-00-00"), None);
-        assert_eq!(year_of(""), None);
-    }
-
     fn card(id: &str, kind: &str, tracks: Option<u32>) -> AlbumCard {
         AlbumCard {
             id: id.into(), title: "Same Title".into(), artist: "Artist".into(), artist_id: None,
             cover: String::new(), cover_large: String::new(), year: None, release_date: None,
-            kind: kind.into(), track_count: tracks, explicit: false,
+            kind: kind.into(), track_count: tracks, explicit: false, deezer_id: None,
         }
     }
 
     #[test]
     fn album_match_prefers_the_album_over_its_title_single() {
         let pick = |cards: Vec<AlbumCard>| best_album_match(cards.into_iter()).map(|a| a.id);
-        // The single comes first in Deezer's results, but the album wins.
+        // The single comes first in the results, but the album wins.
         assert_eq!(pick(vec![card("s", "single", Some(1)), card("a", "album", Some(11))]), Some("a".into()));
         // A deluxe album with more tracks beats the standard one; an EP loses to both.
         assert_eq!(
             pick(vec![card("ep", "ep", Some(5)), card("std", "album", Some(10)), card("dlx", "album", Some(16))]),
             Some("dlx".into())
         );
-        // Equal candidates keep Deezer's order.
+        // Equal candidates keep the provider's order.
         assert_eq!(pick(vec![card("1", "album", Some(10)), card("2", "album", Some(10))]), Some("1".into()));
         // Only singles or 1-2 track EPs: no match, so Auto-get moves on to Usenet/Soulseek.
         assert_eq!(pick(vec![card("s", "single", Some(1)), card("x", "ep", Some(2))]), None);
         // ...but a real one-track album is still an album.
         assert_eq!(pick(vec![card("s", "single", Some(1)), card("d", "album", Some(1))]), Some("d".into()));
+    }
+
+    #[test]
+    fn collaborations_match_their_lead_artist() {
+        assert!(artist_matches("Tim Atack & Jeremy Birchall", "Tim Atack"));
+        assert!(artist_matches("The Beatles", "Beatles"));
+        assert!(artist_matches("Radiohead", "radiohead"));
+        assert!(!artist_matches("Jeremy Birchall & Tim Atack", "Tim Atack"));
+        assert!(!artist_matches("Radiohead Tribute Band", "Radiohead"));
     }
 
     #[test]
@@ -688,23 +587,36 @@ mod tests {
         assert_eq!(strip_html("A <b>band</b> &amp; friends"), "A band & friends");
     }
 
-    // Live smoke tests against the public Deezer API: `cargo test -- --ignored`.
+    // Live smoke tests against Apple Music: `cargo test --lib catalog -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn live_home_search_album_artist() {
         let home = home().expect("home feed");
         assert!(!home.chart_albums.is_empty(), "chart albums");
         assert!(!home.genres.is_empty(), "genres");
-        println!("picks={} releases={} chart={} artists={}", home.picks.len(), home.new_releases.len(), home.chart_albums.len(), home.top_artists.len());
+        println!(
+            "country={} chart={} artists={} shelves={:?}",
+            home.country,
+            home.chart_albums.len(),
+            home.top_artists.len(),
+            home.genre_shelves.iter().map(|s| (s.genre.name.clone(), s.albums.len())).collect::<Vec<_>>()
+        );
 
-        let found = search("daft punk discovery").expect("search");
+        let found = search("radiohead ok computer").expect("search");
         assert!(!found.albums.is_empty());
-        let detail = album("302127").expect("album");
-        assert_eq!(detail.album.title, "Discovery");
-        assert_eq!(detail.tracks.len(), 14);
+        let detail = album("1097861387").expect("album");
+        assert_eq!(detail.album.title, "OK Computer");
+        assert_eq!(detail.tracks.len(), 12);
         assert_eq!(detail.tracks[0].position, 1);
-        let artist = artist("27").expect("artist");
+        let artist = artist("657515").expect("artist");
         assert!(!artist.albums.is_empty());
-        println!("artist {} albums={} related={}", artist.artist.name, artist.albums.len(), artist.related.len());
+        println!("artist {} albums={}", artist.artist.name, artist.albums.len());
+
+        let resolved = resolve_album("Radiohead", "OK Computer").expect("resolve").expect("found");
+        assert_eq!(resolved.kind, "album");
+        let collab = resolve_album("Tim Atack", "The Mother of All Cons (Music from the BBC Programme)").expect("resolve");
+        println!("collab resolve: {:?}", collab.map(|a| (a.id, a.artist, a.title)));
+        let who = resolve_artist("Hans Zimmer").expect("resolve artist").expect("found");
+        assert_eq!(who.id, "454295032");
     }
 }

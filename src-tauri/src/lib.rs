@@ -2,6 +2,7 @@
 #![allow(dead_code, unused_imports)] // Provider modules are ported whole; not every API is surfaced in the UI yet.
 
 mod activity;
+mod apple;
 mod bridge;
 mod catalog;
 mod covers;
@@ -9,6 +10,7 @@ mod db;
 mod discovery;
 mod deemix;
 mod deemix_download;
+mod deezer;
 mod events;
 mod http;
 mod identity;
@@ -37,6 +39,12 @@ where
         .await
         .map_err(|error| format!("Background task failed: {error}"))?
         .map_err(|error| format!("{error:#}"))
+}
+
+/// Applies saved settings to the modules that keep their own copy (library paths, chart country).
+fn apply_settings(app: &AppHandle, settings: &db::AppSettings) {
+    apple::set_country(&settings.chart_country);
+    library::configure(app, settings);
 }
 
 // --- Catalog (the store front) -------------------------------------------------
@@ -131,6 +139,15 @@ async fn catalog_resolve_artist(name: String) -> Result<Option<catalog::ArtistCa
     blocking(move || catalog::resolve_artist(&name)).await
 }
 
+/// The Deezer album id for an artist and title, for the Deezer download step. Errors once
+/// Deezer closes its public API (January 2027); callers then skip Deezer.
+#[cfg(not(test))]
+#[tauri::command]
+#[specta::specta]
+async fn catalog_deezer_album_id(artist: String, title: String) -> Result<Option<String>, String> {
+    blocking(move || Ok(deezer::resolve_album(&artist, &title)?.and_then(|album| album.deezer_id))).await
+}
+
 // --- For you: library-aware discovery -------------------------------------------
 
 #[cfg(not(test))]
@@ -178,7 +195,7 @@ async fn library_status() -> Result<library::LibraryStatus, String> {
 async fn library_reload(app: AppHandle) -> Result<library::LibraryStatus, String> {
     blocking(move || {
         let settings = db::settings_for_app(&app)?;
-        library::configure(&app, &settings);
+        apply_settings(&app, &settings);
         library::reload_in_background();
         Ok(library::status())
     })
@@ -200,7 +217,7 @@ async fn get_settings(app: AppHandle) -> Result<db::AppSettings, String> {
 async fn save_settings(app: AppHandle, settings: db::AppSettings) -> Result<db::AppSettings, String> {
     blocking(move || {
         let saved = db::save_settings_for_app(&app, settings)?;
-        library::configure(&app, &saved);
+        apply_settings(&app, &saved);
         Ok(saved)
     })
     .await
@@ -415,7 +432,7 @@ pub fn run() {
             // Creates the database, then loads the library index and the discovery crawl in the background.
             db::open(app.handle())?;
             discovery::init(app.handle());
-            library::configure(app.handle(), &db::settings_for_app(app.handle())?);
+            apply_settings(app.handle(), &db::settings_for_app(app.handle())?);
             std::thread::spawn(|| {
                 std::thread::sleep(Duration::from_secs(20));
                 discovery::refresh_if_stale();

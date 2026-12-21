@@ -143,10 +143,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const startDeemix = useCallback(
     async (album: AlbumCard, allowDuplicate = false): Promise<boolean> => {
+      // Deezer downloads go by the Deezer album id; the card's own id is Apple Music's.
+      const deezerId = album.deezerId;
+      if (!deezerId) {
+        toast("error", `${album.title} wasn't found on Deezer`);
+        return false;
+      }
       const requestId = `fs-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
       const job: DeemixJob = {
         requestId,
-        albumId: album.id,
+        albumId: deezerId,
         title: album.title,
         artist: album.artist,
         cover: album.cover,
@@ -160,7 +166,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setDeemixJobs((jobs) => [job, ...jobs]);
       try {
         const summary = await commands.downloadDeemixAlbum({
-          albumId: album.id,
+          albumId: deezerId,
           requestId,
           expectedArtist: album.artist,
           expectedAlbum: album.title,

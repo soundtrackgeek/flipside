@@ -10,7 +10,7 @@ import type {
 } from "../bindings";
 import { useApp } from "../store";
 import { errorMessage, formatAge, formatBytes, formatSpeed, remoteTitle, simplifyTitle } from "../lib/format";
-import { autoGet, group, type AutoOutcome, type Candidate, type StepId, type StepState } from "../lib/autoGet";
+import { autoGet, findDeezerId, group, type AutoOutcome, type Candidate, type StepId, type StepState } from "../lib/autoGet";
 
 export type Tab = "auto" | "deemix" | "usenet" | "soulseek";
 
@@ -60,27 +60,47 @@ export default function GetDrawer({
 
 /* ------------------------------------------------------------------ Deemix */
 
+/** Finds the album on Deezer first (the card's own id is Apple Music's). */
 function DeemixTab({ album }: { album: AlbumCard }) {
-  if (!album.id) {
+  const [deezerId, setDeezerId] = useState<string | null | undefined>(album.deezerId ?? undefined);
+  const [looking, setLooking] = useState(!album.deezerId);
+
+  useEffect(() => {
+    if (album.deezerId) return;
+    let alive = true;
+    void findDeezerId(album).then((id) => {
+      if (!alive) return;
+      setDeezerId(id);
+      setLooking(false);
+    });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [album.deezerId, album.artist, album.title]);
+
+  if (looking) return <div className="empty"><Loader2 size={16} className="spin" style={{ verticalAlign: -3 }} /> Looking for it on Deezer...</div>;
+  if (deezerId === undefined) {
+    return <div className="empty">Deezer can't be searched right now (its public API closes in January 2027). Try Usenet or Soulseek.</div>;
+  }
+  if (!deezerId) {
     return <div className="empty">This album wasn't found on Deezer. Try Usenet or Soulseek.</div>;
   }
-  return <DeemixTabInner album={album} />;
+  return <DeemixTabInner album={{ ...album, deezerId }} deezerId={deezerId} />;
 }
 
-function DeemixTabInner({ album }: { album: AlbumCard }) {
+function DeemixTabInner({ album, deezerId }: { album: AlbumCard; deezerId: string }) {
   const { deemixJobs, startDeemix, go } = useApp();
   const [pre, setPre] = useState<DeemixAlbumDownloadPreflight | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const job = deemixJobs.find((j) => j.albumId === album.id && j.status === "running") ?? deemixJobs.find((j) => j.albumId === album.id);
+  const job = deemixJobs.find((j) => j.albumId === deezerId && j.status === "running") ?? deemixJobs.find((j) => j.albumId === deezerId);
 
   useEffect(() => {
     let alive = true;
     commands
-      .preflightDeemixAlbumDownload({ albumId: album.id, artist: album.artist, album: album.title, year: album.year })
+      .preflightDeemixAlbumDownload({ albumId: deezerId, artist: album.artist, album: album.title, year: album.year })
       .then((p) => alive && setPre(p))
       .catch((e) => alive && setError(errorMessage(e)));
     return () => { alive = false; };
-  }, [album.id, album.artist, album.title, album.year, job?.status]);
+  }, [deezerId, album.artist, album.title, album.year, job?.status]);
 
   const running = job?.status === "running";
   const pct = job && job.total > 0 ? Math.round((job.completed / job.total) * 100) : null;

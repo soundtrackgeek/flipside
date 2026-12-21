@@ -3,7 +3,7 @@
 //! The Cover Art Archive (loaded directly by the UI) has no picture for many older and
 //! obscure releases. When it fails the UI asks here, and we try, in order:
 //!
-//! 1. Deezer (fast, no key, large images), then
+//! 1. Apple Music (fast, no key, large images), then
 //! 2. Discogs (often has art for obscure titles; needs the Discogs keys).
 //!
 //! Answers, including "nothing found", are cached in Flipside's database so each album is
@@ -29,7 +29,7 @@ pub(crate) fn titles_match(found: &str, wanted: &str) -> bool {
     a == b || (a.len().min(b.len()) >= 8 && (a.starts_with(&b) || b.starts_with(&a)))
 }
 
-fn from_deezer(artist: &str, title: &str) -> Option<String> {
+fn from_apple(artist: &str, title: &str) -> Option<String> {
     catalog::resolve_album(artist, title)
         .ok()
         .flatten()
@@ -68,8 +68,8 @@ fn from_discogs(artist: &str, title: &str) -> Option<String> {
 
 /// The uncached chain. Returns the image URL and which provider supplied it.
 pub fn search(artist: &str, title: &str) -> Option<(String, &'static str)> {
-    from_deezer(artist, title)
-        .map(|url| (url, "deezer"))
+    from_apple(artist, title)
+        .map(|url| (url, "apple"))
         .or_else(|| from_discogs(artist, title).map(|url| (url, "discogs")))
 }
 
@@ -116,7 +116,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_covers() {
-        // Deezer has it.
+        // Apple Music has it.
         let kayak = search("Kayak", "Close to the Fire");
         println!("kayak: {kayak:?}");
         assert!(kayak.is_some());

@@ -102,17 +102,26 @@ export interface AutoOutcome {
   message: string;
 }
 
-/** A card for an album Deezer doesn't have, so the Usenet and Soulseek steps can still look for it. */
+/** A card for an album the catalog doesn't have, so the providers can still look for it by name. */
 export function discoveryCard(album: DiscoveryAlbum): AlbumCard {
   return {
     id: "", title: album.title, artist: album.artist, artistId: null, cover: album.cover, coverLarge: album.cover,
-    year: album.year, releaseDate: null, kind: "album", trackCount: null, explicit: false,
+    year: album.year, releaseDate: null, kind: "album", trackCount: null, explicit: false, deezerId: null,
   };
 }
 
-/** Finds the Deezer copy of a MusicBrainz album, or falls back to a Deezer-less card. */
+/** Finds the catalog (Apple Music) copy of a MusicBrainz album, or falls back to a plain card. */
 export async function resolveDiscovery(album: DiscoveryAlbum): Promise<AlbumCard> {
   return (await commands.catalogResolveAlbum(album.artist, album.title)) ?? discoveryCard(album);
+}
+
+/** The album's Deezer id: null when Deezer doesn't have it, undefined when Deezer can't be searched. */
+export async function findDeezerId(album: AlbumCard): Promise<string | null | undefined> {
+  try {
+    return await commands.catalogDeezerAlbumId(album.artist, album.title);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -134,13 +143,19 @@ export async function autoGet(
   // 1. Deezer
   if (!excluded("deemix")) try {
     onStep("deemix", "running", "Checking your Deezer account...");
-    const cred = album.id ? await commands.getDeemixCredentialStatus() : null;
-    if (!album.id) {
-      onStep("deemix", "skipped", "Not available on Deezer");
-    } else if (!cred?.configured) {
+    const cred = await commands.getDeemixCredentialStatus();
+    // The card's id is Apple Music's; Deezer needs its own id. Deezer closes its public API in
+    // January 2027: the lookup then fails and Auto-get moves on to Usenet.
+    const deezerId = !cred.configured ? null : album.deezerId ?? await findDeezerId(album);
+    if (!cred.configured) {
       onStep("deemix", "skipped", "No Deezer ARL set");
+    } else if (deezerId === undefined) {
+      onStep("deemix", "skipped", "Deezer search is unavailable");
+    } else if (!deezerId) {
+      onStep("deemix", "skipped", "Not available on Deezer");
     } else {
-      const pre = await commands.preflightDeemixAlbumDownload({ albumId: album.id, artist: album.artist, album: album.title, year: album.year });
+      album = { ...album, deezerId };
+      const pre = await commands.preflightDeemixAlbumDownload({ albumId: deezerId, artist: album.artist, album: album.title, year: album.year });
       if (pre.alreadyDownloaded) {
         onStep("deemix", "done", "Already in your Deezer folder");
         return { via: "owned", message: "You already have this album, so nothing to do. Use the Deezer tab to download another copy." };

@@ -296,13 +296,18 @@ fn simplify_title(title: &str) -> String {
 }
 
 /// Tries the title as written, then without edition noise ("OK Computer (Deluxe Edition)" -> "OK Computer").
-fn resolve(artist: &str, album: &str) -> Result<Option<AlbumCard>> {
-    if let Some(card) = catalog::resolve_album(artist, album)? {
+/// `find` is the catalog's (Apple Music) or Deezer's album lookup.
+fn resolve(
+    find: fn(&str, &str) -> Result<Option<AlbumCard>>,
+    artist: &str,
+    album: &str,
+) -> Result<Option<AlbumCard>> {
+    if let Some(card) = find(artist, album)? {
         return Ok(Some(card));
     }
     let plain = simplify_title(album);
     if !plain.is_empty() && plain != album {
-        return catalog::resolve_album(artist, &plain);
+        return find(artist, &plain);
     }
     Ok(None)
 }
@@ -312,7 +317,7 @@ fn check(app: &AppHandle, query: &AlbumQuery) -> Result<Value> {
     let album = query.album.trim();
 
     // Deezer: the album has to exist there and a Deezer login has to be saved.
-    let deezer = match resolve(artist, album) {
+    let deezer = match resolve(crate::deezer::resolve_album, artist, album) {
         Ok(Some(card)) => {
             let arl = crate::deemix::credential_status().map(|s| s.configured).unwrap_or(false);
             json!({
@@ -368,8 +373,10 @@ fn get(app: &AppHandle, query: &AlbumQuery) -> Result<Value> {
     let artist = query.artist.trim();
     let album = query.album.trim();
     let source = parse_source(query.source.as_deref())?;
-    // Prefer the Deezer card (cover, track count, id); otherwise Auto-get still tries Usenet and Soulseek.
-    let card = resolve(artist, album).ok().flatten().unwrap_or_else(|| AlbumCard {
+    // The catalog card (cover, track count) when Apple Music has the album, and the Deezer id when
+    // Deezer has it. Without either, Auto-get still tries Usenet and Soulseek.
+    let deezer_id = resolve(crate::deezer::resolve_album, artist, album).ok().flatten().and_then(|card| card.deezer_id);
+    let mut card = resolve(catalog::resolve_album, artist, album).ok().flatten().unwrap_or_else(|| AlbumCard {
         id: String::new(),
         title: album.to_owned(),
         artist: artist.to_owned(),
@@ -381,7 +388,9 @@ fn get(app: &AppHandle, query: &AlbumQuery) -> Result<Value> {
         kind: "album".to_owned(),
         track_count: None,
         explicit: false,
+        deezer_id: None,
     });
+    card.deezer_id = deezer_id;
     crate::events::ExtensionGetRequested(ExtensionGetRequest { album: card.clone(), source: source.to_owned() })
         .emit(app)
         .map_err(|error| anyhow::anyhow!("Could not reach the Flipside window: {error}"))?;
@@ -390,7 +399,7 @@ fn get(app: &AppHandle, query: &AlbumQuery) -> Result<Value> {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
-    Ok(json!({ "started": true, "onDeezer": !card.id.is_empty(), "source": source, "artist": card.artist, "album": card.title }))
+    Ok(json!({ "started": true, "onDeezer": card.deezer_id.is_some(), "source": source, "artist": card.artist, "album": card.title }))
 }
 
 #[cfg(test)]

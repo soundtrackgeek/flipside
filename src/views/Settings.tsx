@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
-import { AppWindow, Check, Copy, FolderOpen, KeyRound, Loader2, Newspaper, Puzzle, RefreshCw, Share2, Sparkles, Zap } from "lucide-react";
+import { AppWindow, Check, Copy, FolderOpen, Globe, KeyRound, Loader2, Newspaper, Puzzle, RefreshCw, Share2, Sparkles, Zap } from "lucide-react";
 import { commands } from "../bindings";
 import type {
   AppSettings, ConnectionBootstrap, ConnectionProfile, DeemixCredentialStatus, KeyStatus, UsenetBootstrap, UsenetProfile,
@@ -74,6 +74,31 @@ function UpdatesPanel({ settings, save }: { settings: AppSettings; save: (s: App
           <input type="checkbox" checked={settings.autoUpdateCheck ?? true} onChange={(e) => void save({ ...settings, autoUpdateCheck: e.target.checked })} />
           Check automatically
         </label>
+      </div>
+    </Panel>
+  );
+}
+
+/* -------------------------------------------------------------------- store */
+
+/** Apple Music storefronts offered for the charts (any two-letter code works in settings.json). */
+const STOREFRONTS: [string, string][] = [
+  ["us", "United States"], ["gb", "United Kingdom"], ["no", "Norway"], ["se", "Sweden"], ["dk", "Denmark"],
+  ["fi", "Finland"], ["de", "Germany"], ["fr", "France"], ["nl", "Netherlands"], ["es", "Spain"], ["it", "Italy"],
+  ["ca", "Canada"], ["au", "Australia"], ["jp", "Japan"],
+];
+
+function StorePanel({ settings, save }: { settings: AppSettings; save: (s: AppSettings) => Promise<void> }) {
+  const country = settings.chartCountry || "us";
+  const options = STOREFRONTS.some(([code]) => code === country) ? STOREFRONTS : [...STOREFRONTS, [country, country.toUpperCase()] as [string, string]];
+  return (
+    <Panel icon={<Globe size={18} />} title="Store" desc="Discover, search and album pages come from Apple Music (no account or key needed). Charts and search follow the country's Apple Music store.">
+      <div className="form">
+        <Field label="Apple Music store">
+          <select value={country} onChange={(e) => void save({ ...settings, chartCountry: e.target.value })}>
+            {options.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
+          </select>
+        </Field>
       </div>
     </Panel>
   );
@@ -362,6 +387,7 @@ export default function Settings() {
       <p className="page-sub">Providers, folders and updates. Secrets are kept in Windows Credential Manager.</p>
       {settings ? <UpdatesPanel settings={settings} save={save} /> : null}
       {settings ? <WindowPanel settings={settings} save={save} /> : null}
+      {settings ? <StorePanel settings={settings} save={save} /> : null}
       {settings ? <LibraryPanel settings={settings} save={save} /> : null}
       {settings ? <DeemixPanel settings={settings} save={save} /> : null}
       <UsenetPanel />

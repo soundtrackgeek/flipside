@@ -34,8 +34,8 @@ export function Cover({ src, alt, round }: { src?: string | null; alt: string; r
 const yearCache = new Map<string, number | null>();
 
 /**
- * Deezer only knows the date of the release it serves (often a re-release) and search results have no date at
- * all, so the original year comes from MusicBrainz, looked up once the tile is on screen.
+ * The catalog only knows the date of the release it serves (often a remaster or re-release), so the original
+ * year comes from MusicBrainz, looked up once the tile is on screen.
  */
 function useOriginalYear(album: AlbumCard) {
   const key = `${album.artist}|${album.title}`;
@@ -44,7 +44,7 @@ function useOriginalYear(album: AlbumCard) {
 
   useEffect(() => {
     if (yearCache.has(key)) { setYear(yearCache.get(key) ?? album.year); return; }
-    // Brand-new releases: the Deezer date is the original one, no lookup needed.
+    // Brand-new releases: the catalog date is the original one, no lookup needed.
     if (album.year && album.year >= new Date().getFullYear() - 1) { setYear(album.year); return; }
     const node = ref.current;
     if (!node) return;

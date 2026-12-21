@@ -6,18 +6,24 @@ and React.
 
 ## Features
 
-- **Discover** — featured album, editor's picks, genres, the album chart and popular artists.
+- **Discover** — the most-played album, **New from your artists** (this year's and last year's studio albums by
+  artists you own that you don't have yet), the Apple Music album chart, top Soundtrack / Electronic / Alternative /
+  Rock albums, genre charts and popular artists. Charts follow the Apple Music store chosen in **Settings → Store**
+  (United States by default).
 - **For you** — studio albums you don't own: gaps in artists you collect, plus albums by similar artists you don't have
   yet (Last.fm → MusicBrainz/Discogs). Filter by decade (then a single year within it), year range, genre or text, and exclude genres (`scores` hides
   film/TV/game music, like in Music Library; e.g. `scores, Soundtrack, Synthwave`). Uses your Music Library databases
   (read-only) to hide everything you already own; only studio albums are listed (no live, compilations, EPs, singles).
 - **Search** albums, artists and tracks; open rich album and artist pages (track lists, discographies, related
-  artists, bios, tags, backdrops).
+  artists, bios, tags, backdrops). The catalog is Apple Music (no account or key needed); artist discographies come
+  from MusicBrainz and similar artists from Last.fm.
 - **Auto-get** — one click: tries Deezer, then Usenet, then Soulseek, and stops at the first that delivers. It never
   takes a Deezer single in place of the album, and it checks a Usenet release's file list before queueing it.
 - **Download all** — on an artist page, runs Auto-get on every studio album of that artist, one after another.
 - **Choose source** — or pick a provider by hand in the drawer:
-  - **Deezer** — direct, tagged downloads through your Deezer account (MP3 128/320 or FLAC).
+  - **Deezer** — direct, tagged downloads through your Deezer account (MP3 128/320 or FLAC). Flipside finds the
+    album on Deezer by artist and title. Deezer closes its public API in January 2027; after that the Deezer step
+    reports that Deezer can't be searched and Auto-get goes straight to Usenet and Soulseek.
   - **Usenet** — Prowlarr finds music NZBs (excluding Audio/Video and Audiobooks); Flipside downloads, repairs (PAR2) and extracts them itself. Video-only NZBs and fake releases
     (ones that contain a program such as an `.exe`, a password-protected archive, or no audio) are rejected and deleted.
   - **Soulseek** — a native protocol client with live results; downloads whole release folders.
@@ -51,6 +57,7 @@ Open **Settings** and fill in the providers you use. Secrets are stored in Windo
 
 | Provider | What you need |
 | --- | --- |
+| Store | Nothing to set up. Pick the Apple Music country for charts and search (default: United States). |
 | Deezer (Deemix) | Your Deezer `arl` cookie, plus a download folder. |
 | Usenet | Prowlarr URL + API key, and your Usenet provider's host, username and password. `unrar` and `par2` should be installed for extraction/repair. |
 | Soulseek | Your Soulseek username and password. |

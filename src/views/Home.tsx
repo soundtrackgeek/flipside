@@ -1,12 +1,55 @@
 import { useEffect, useState } from "react";
 import { Download, Play } from "lucide-react";
 import { commands } from "../bindings";
-import type { HomeFeed } from "../bindings";
+import type { DiscoveryAlbum, HomeFeed } from "../bindings";
 import { useApp } from "../store";
 import { AlbumTile, ArtistTile, Section, SkeletonGrid, Empty } from "../components/ui";
+import { DiscTile, useAlbumOpener, useArtistOpener } from "../components/DiscTile";
 import { errorMessage, kindLabel } from "../lib/format";
 
 let cached: HomeFeed | null = null;
+let cachedNew: DiscoveryAlbum[] | null = null;
+
+/** Apple storefront code -> what the chart hints say. */
+function storeName(country: string): string {
+  try {
+    return new Intl.DisplayNames(["en"], { type: "region" }).of(country.toUpperCase()) ?? country.toUpperCase();
+  } catch {
+    return country.toUpperCase();
+  }
+}
+
+/**
+ * "New from your artists": studio albums from this year and last by artists you already own, that you
+ * don't have yet. It comes from the For you index (MusicBrainz data in your databases), so it is instant
+ * and personal, and it stays empty until that index has loaded.
+ */
+function NewFromYourArtists() {
+  const [albums, setAlbums] = useState<DiscoveryAlbum[] | null>(cachedNew);
+  const { open, resolving, drawerNode } = useAlbumOpener();
+  const openArtist = useArtistOpener();
+
+  useEffect(() => {
+    let alive = true;
+    commands
+      .discoveryQuery({ source: "missing", yearFrom: new Date().getFullYear() - 1, sort: "newest", offset: 0, limit: 30 })
+      .then((page) => { cachedNew = page.items; if (alive) setAlbums(page.items); })
+      .catch(() => alive && setAlbums([]));
+    return () => { alive = false; };
+  }, []);
+
+  if (!albums || albums.length === 0) return null;
+  return (
+    <Section title="New from your artists" hint="Studio albums from this year and last that you don't have yet">
+      <div className="rail">
+        {albums.map((a) => (
+          <DiscTile key={a.id} album={a} busy={resolving === a.id} onOpen={(x, auto) => void open(x, auto)} onArtist={(n) => void openArtist(n)} />
+        ))}
+      </div>
+      {drawerNode}
+    </Section>
+  );
+}
 
 export default function Home() {
   const { go } = useApp();
@@ -27,14 +70,13 @@ export default function Home() {
     return (
       <>
         <div className="skeleton" style={{ height: 300, borderRadius: 22, marginTop: 4 }} />
-        <Section title="Editor's picks"><SkeletonGrid rail count={8} /></Section>
+        <Section title="Top albums right now"><SkeletonGrid rail count={8} /></Section>
       </>
     );
   }
 
-  const pool = feed.picks.length ? feed.picks : feed.newReleases.length ? feed.newReleases : feed.chartAlbums;
-  const featured = pool[0];
-  const picks = feed.picks.slice(feed.picks[0] === featured ? 1 : 0);
+  const featured = feed.chartAlbums[0];
+  const store = `Apple Music · ${storeName(feed.country)}`;
 
   return (
     <>
@@ -44,7 +86,7 @@ export default function Home() {
           <div className="hero-body">
             <img className="hero-cover" src={featured.coverLarge} alt="" draggable={false} />
             <div className="hero-text">
-              <div className="eyebrow">Featured {kindLabel(featured.kind)}</div>
+              <div className="eyebrow">Most played {kindLabel(featured.kind).toLowerCase()}</div>
               <h1>{featured.title}</h1>
               <p>{featured.artist}{featured.year ? ` · ${featured.year}` : ""}</p>
               <div className="hero-actions">
@@ -60,17 +102,26 @@ export default function Home() {
         </div>
       ) : null}
 
-      {picks.length > 0 ? (
-        <Section title="Editor's picks" hint="Hand-picked by Deezer">
-          <div className="rail">{picks.map((a) => <AlbumTile key={a.id} album={a} />)}</div>
-        </Section>
-      ) : null}
+      <NewFromYourArtists />
 
-      {feed.newReleases.length > 0 ? (
-        <Section title="New releases" hint="Fresh from the shelves">
-          <div className="rail">{feed.newReleases.map((a) => <AlbumTile key={a.id} album={a} />)}</div>
+      <Section title="Top albums right now" hint={store}>
+        <div className="grid">{feed.chartAlbums.slice(1, 19).map((a) => <AlbumTile key={a.id} album={a} />)}</div>
+      </Section>
+
+      {feed.genreShelves.map((shelf) => (
+        <Section
+          key={shelf.genre.id}
+          title={`Top ${shelf.genre.name}`}
+          hint={store}
+          action={
+            <button className="btn small ghost" onClick={() => go({ name: "genre", id: shelf.genre.id, title: shelf.genre.name })}>
+              See all
+            </button>
+          }
+        >
+          <div className="rail">{shelf.albums.map((a) => <AlbumTile key={a.id} album={a} />)}</div>
         </Section>
-      ) : null}
+      ))}
 
       <Section title="Browse by genre">
         <div className="genre-pills">
@@ -78,7 +129,7 @@ export default function Home() {
             <button
               key={g.id}
               className="genre-pill"
-              style={{ ["--img" as string]: `url(${g.picture})` }}
+              style={g.picture ? { ["--img" as string]: `url(${g.picture})` } : undefined}
               onClick={() => go({ name: "genre", id: g.id, title: g.name })}
             >
               <span>{g.name}</span>
@@ -87,13 +138,11 @@ export default function Home() {
         </div>
       </Section>
 
-      <Section title="Top albums right now" hint="Deezer chart">
-        <div className="grid">{feed.chartAlbums.slice(0, 18).map((a) => <AlbumTile key={a.id} album={a} />)}</div>
-      </Section>
-
-      <Section title="Popular artists">
-        <div className="rail">{feed.topArtists.map((a) => <ArtistTile key={a.id} artist={a} />)}</div>
-      </Section>
+      {feed.topArtists.length > 0 ? (
+        <Section title="Popular artists" hint="From the most-played songs">
+          <div className="rail">{feed.topArtists.map((a) => <ArtistTile key={a.id} artist={a} />)}</div>
+        </Section>
+      ) : null}
     </>
   );
 }

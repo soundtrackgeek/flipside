@@ -13,6 +13,7 @@ export const commands = {
 	catalogArtistEnrichment: (name: string) => __TAURI_INVOKE<ArtistEnrichment>("catalog_artist_enrichment", { name }),
 	catalogAlbumEnrichment: (artist: string, title: string) => __TAURI_INVOKE<AlbumEnrichment>("catalog_album_enrichment", { artist, title }),
 	catalogResolveAlbum: (artist: string, title: string) => __TAURI_INVOKE<{
+	/**  The catalog (Apple Music) id; empty for an album the catalog doesn't have. */
 	id: string,
 	title: string,
 	artist: string,
@@ -24,6 +25,8 @@ export const commands = {
 	kind: string,
 	trackCount: number | null,
 	explicit: boolean,
+	/**  The Deezer album id, when already known. The Deezer download step looks it up otherwise. */
+	deezerId: string | null,
 } | null>("catalog_resolve_album", { artist, title }),
 	catalogCover: (rgid: string, artist: string, title: string) => __TAURI_INVOKE<string | null>("catalog_cover", { rgid, artist, title }),
 	catalogArtistAlbums: (name: string) => __TAURI_INVOKE<DiscoveryAlbum[]>("catalog_artist_albums", { name }),
@@ -34,6 +37,11 @@ export const commands = {
 	picture: string,
 	fans: number | null,
 } | null>("catalog_resolve_artist", { name }),
+	/**
+	 *  The Deezer album id for an artist and title, for the Deezer download step. Errors once
+	 *  Deezer closes its public API (January 2027); callers then skip Deezer.
+	 */
+	catalogDeezerAlbumId: (artist: string, title: string) => __TAURI_INVOKE<string | null>("catalog_deezer_album_id", { artist, title }),
 	discoveryQuery: (query: DiscoveryQuery) => __TAURI_INVOKE<DiscoveryPage>("discovery_query", { query }),
 	discoveryStatus: () => __TAURI_INVOKE<DiscoveryStatus>("discovery_status"),
 	discoveryRefresh: (continuous: boolean) => __TAURI_INVOKE<boolean>("discovery_refresh", { continuous }),
@@ -122,6 +130,7 @@ export const events = {
 
 /* Types */
 export type AlbumCard = {
+	/**  The catalog (Apple Music) id; empty for an album the catalog doesn't have. */
 	id: string,
 	title: string,
 	artist: string,
@@ -133,6 +142,8 @@ export type AlbumCard = {
 	kind: string,
 	trackCount: number | null,
 	explicit: boolean,
+	/**  The Deezer album id, when already known. The Deezer download step looks it up otherwise. */
+	deezerId: string | null,
 };
 
 export type AlbumDetail = {
@@ -173,6 +184,8 @@ export type AppSettings = {
 	excludedGenres?: string[],
 	/**  The window's X button hides Flipside to the system tray instead of quitting. */
 	closeToTray?: boolean,
+	/**  Apple Music storefront for the Discover charts and the catalog ("us", "gb", "no", ...). */
+	chartCountry?: string,
 };
 
 /**  Serializes exactly as its payload. */
@@ -478,13 +491,19 @@ export type Genre = {
 	picture: string,
 };
 
+export type GenreShelf = {
+	genre: Genre,
+	albums: AlbumCard[],
+};
+
 export type HomeFeed = {
-	picks: AlbumCard[],
-	newReleases: AlbumCard[],
+	/**  Apple storefront the charts come from ("us", "no", ...). */
+	country: string,
 	chartAlbums: AlbumCard[],
 	topArtists: ArtistCard[],
-	topTracks: TrackRow[],
 	genres: Genre[],
+	/**  Top albums of a few genres, one rail each. */
+	genreShelves: GenreShelf[],
 };
 
 export type InstallProgress = {

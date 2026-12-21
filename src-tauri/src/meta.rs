@@ -1,7 +1,7 @@
-//! Artist and album facts that the Deezer catalog gets wrong or does not have:
+//! Artist and album facts that the store catalog gets wrong or does not have:
 //!
 //! * the artist's own studio albums with their **original** release year (MusicBrainz, local data first),
-//! * the original release year of any album (Deezer only knows re-release dates),
+//! * the original release year of any album (the catalog often only knows remaster or re-release dates),
 //! * a biography from Wikipedia.
 
 use anyhow::Result;

@@ -45,8 +45,9 @@
 - **Stack**: Tauri 2 (Rust backend in `src-tauri/`) + React/TypeScript/Vite frontend in `src/`.
 - **Node comes from fnm** on this machine; load it in the same shell command, e.g. in PowerShell:
   `fnm env --use-on-cd --shell powershell | Out-String | Invoke-Expression; npm run build`.
-- **Backend layout** (`src-tauri/src/`): `catalog.rs` (Deezer browse/search + Last.fm/Fanart/Discogs
-  enrichment), `deemix*.rs` (Deezer downloads), `usenet.rs` (Prowlarr + NNTP downloader), `soulseek/`
+- **Backend layout** (`src-tauri/src/`): `catalog.rs` (store browse/search + Last.fm/Fanart/Discogs
+  enrichment), `apple.rs` (Apple Music charts, iTunes Search/Lookup; the catalog), `deezer.rs` (Deezer album-id
+  lookup for the Deezer download step only), `deemix*.rs` (Deezer downloads), `usenet.rs` (Prowlarr + NNTP downloader), `soulseek/`
   (native Soulseek client), `keys.rs` (metadata API keys + `.env` seeding), `db.rs` (settings JSON +
   Deemix receipts SQLite), `updater.rs` (update check/install), `events.rs` + `bindings.rs` (typed IPC).
 - **Provider code is ported from Music Library** (`C:\_code\music_backup_v5`). Prefer syncing fixes from there

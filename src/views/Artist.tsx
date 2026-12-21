@@ -156,8 +156,10 @@ export default function Artist({ id }: { id: string }) {
   if (!detail) return <div className="skeleton" style={{ height: 320, borderRadius: 18 }} />;
 
   const { artist } = detail;
-  // Deezer fallback: only full albums, never singles or EPs.
-  const deezerAlbums = detail.albums.filter((a) => a.kind.toLowerCase() === "album");
+  // Catalog (Apple Music) fallback: only full albums, never singles or EPs.
+  const catalogAlbums = detail.albums.filter((a) => a.kind.toLowerCase() === "album");
+  // Apple has no artist photos; the catalog picture is a cover, so Fanart.tv's portrait wins.
+  const picture = extra?.thumb ?? artist.picture;
   const similarNames = !extraDone
     ? []
     : (extra?.similar.length ? extra.similar : detail.related.map((r) => r.name))
@@ -167,9 +169,9 @@ export default function Artist({ id }: { id: string }) {
   return (
     <>
       <div className={`detail-hero${extra?.background ? " has-fanart" : ""}`}>
-        <div className="bg" style={{ backgroundImage: `url(${extra?.background ?? artist.picture})` }} />
+        <div className="bg" style={{ backgroundImage: `url(${extra?.background ?? picture})` }} />
         <div className="detail-head">
-          <img className="detail-cover round" src={artist.picture} alt={artist.name} draggable={false} />
+          <img className="detail-cover round" src={picture} alt={artist.name} draggable={false} />
           <div className="detail-meta">
             <div className="kind">Artist</div>
             <h1>{artist.name}</h1>
@@ -208,10 +210,10 @@ export default function Artist({ id }: { id: string }) {
           <div className="grid">
             {albums.map((a) => <DiscTile key={a.id} album={a} showArtist={false} busy={resolving === a.id} onOpen={(x, auto) => void open(x, auto)} />)}
           </div>
-        ) : deezerAlbums.length > 0 ? (
+        ) : catalogAlbums.length > 0 ? (
           <>
-            <p className="page-sub" style={{ marginTop: -6 }}>No studio albums found in MusicBrainz, so these are the full albums Deezer lists (singles and EPs are left out).</p>
-            <div className="grid">{deezerAlbums.map((a) => <AlbumTile key={a.id} album={a} showYear />)}</div>
+            <p className="page-sub" style={{ marginTop: -6 }}>No studio albums found in MusicBrainz, so these are the full albums Apple Music lists (singles and EPs are left out).</p>
+            <div className="grid">{catalogAlbums.map((a) => <AlbumTile key={a.id} album={a} showYear />)}</div>
           </>
         ) : (
           <Empty>Nothing to show here. You may already own every album we know of by {artist.name}.</Empty>

@@ -2,6 +2,17 @@
 
 All notable changes to Flipside are documented here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.19.0] - 2026-12-21
+
+### Changed
+- **The store now runs on Apple Music instead of Deezer.** Deezer is closing its public API in January 2027, and Discover, Search, genre pages and album and artist pages all depended on it. They now use Apple Music's charts and the iTunes Search API, which need no account or key. Album pages show Apple's track list, disc and track numbers, durations, genre and the label (read from the copyright line). Artist pages still list studio albums from MusicBrainz first and fall back to Apple's full albums; the artist photo comes from Fanart.tv when you have a key. Search calls are paced to Apple's limit of about 20 a minute, with short bursts allowed, and answers are cached for 10 minutes.
+- **Discover has new shelves.** Editor's picks and New releases were Deezer features and are gone. In their place: **New from your artists** (this year's and last year's studio albums by artists you own that you don't have yet, from the For you index), the Apple Music album chart, top Soundtrack, Electronic, Alternative and Rock albums (each with **See all**), and Apple's genre charts, including Metal and Instrumental.
+- **The Deezer download step finds the album on Deezer itself.** Album cards now carry the Apple Music id; Auto-get, the Get drawer's Deezer tab and the browser extension look up the Deezer id by artist and title when needed. Once Deezer's public API closes, the Deezer step reports "Deezer search is unavailable" and Auto-get moves on to Usenet and Soulseek.
+- **Cover fallback uses Apple Music.** When the Cover Art Archive has no picture for a MusicBrainz album, Flipside tries Apple Music's artwork (then Discogs) instead of Deezer's.
+
+### Added
+- **Settings → Store** picks the Apple Music country for charts and search (United States by default; Norway, the United Kingdom, Sweden and others are listed).
+
 ## [0.18.0] - 2026-12-20
 
 ### Added

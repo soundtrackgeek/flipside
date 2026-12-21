@@ -9,7 +9,7 @@ import { errorMessage } from "../lib/format";
 
 /**
  * Cover Art Archive first (loaded directly). If that fails, retry once (it sometimes times out),
- * then ask the backend, which tries Deezer and Discogs and remembers the answer.
+ * then ask the backend, which tries Apple Music and Discogs and remembers the answer.
  */
 export function DiscCover({ album }: { album: DiscoveryAlbum }) {
   const [src, setSrc] = useState<string | null>(album.cover);
@@ -46,7 +46,7 @@ export function DiscCover({ album }: { album: DiscoveryAlbum }) {
   );
 }
 
-/** Opens a MusicBrainz-sourced album: on Deezer when it is there, else the Usenet/Soulseek drawer. */
+/** Opens a MusicBrainz-sourced album: its catalog (Apple Music) page when there is one, else the Get drawer. */
 export function useAlbumOpener() {
   const { go, toast } = useApp();
   const [resolving, setResolving] = useState<string | null>(null);
@@ -62,7 +62,7 @@ export function useAlbumOpener() {
       } else {
         setDrawer({ auto, album: {
           id: "", title: album.title, artist: album.artist, artistId: null, cover: album.cover, coverLarge: album.cover,
-          year: album.year, releaseDate: null, kind: "album", trackCount: null, explicit: false,
+          year: album.year, releaseDate: null, kind: "album", trackCount: null, explicit: false, deezerId: null,
         } });
       }
     } catch (e) {
@@ -76,7 +76,7 @@ export function useAlbumOpener() {
   return { open, resolving, drawerNode };
 }
 
-/** Opens the artist's page (their Deezer page when found, a search otherwise). */
+/** Opens the artist's page (their catalog page when found, a search otherwise). */
 export function useArtistOpener() {
   const { go } = useApp();
   return useCallback(async (name: string) => {
