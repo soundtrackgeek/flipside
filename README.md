@@ -1,7 +1,7 @@
 # Flipside
 
 A beautiful, snappy **visual store for music** — browse charts and discographies like a record shop, then
-grab what you want through **Deezer (Deemix)**, **Usenet (Prowlarr)** or **Soulseek**. Built with Rust, Tauri 2
+grab what you want through **Tidal**, **Usenet (Prowlarr)** or **Soulseek**. Built with Rust, Tauri 2
 and React.
 
 ## Features
@@ -17,18 +17,16 @@ and React.
 - **Search** albums, artists and tracks; open rich album and artist pages (track lists, discographies, related
   artists, bios, tags, backdrops). The catalog is Apple Music (no account or key needed); artist discographies come
   from MusicBrainz and similar artists from Last.fm.
-- **Auto-get** — one click: tries Deezer, then Usenet, then Soulseek, and stops at the first that delivers. It never
-  takes a Deezer single in place of the album, and it checks a Usenet release's file list before queueing it.
+- **Auto-get** — one click: tries Tidal, then Usenet, then Soulseek, and stops at the first that delivers. It never
+  takes a Tidal single in place of the album, and it checks a Usenet release's file list before queueing it.
 - **Download all** — on an artist page, runs Auto-get on every studio album of that artist, one after another.
 - **Choose source** — or pick a provider by hand in the drawer:
-  - **Deezer** — direct, tagged downloads through your Deezer account (MP3 128/320 or FLAC). Flipside finds the
-    album on Deezer by artist and title. Deezer closes its public API in January 2027; after that the Deezer step
-    reports that Deezer can't be searched and Auto-get goes straight to Usenet and Soulseek.
+  - **Tidal** — album search and tagged FLAC or MP3 downloads.
   - **Usenet** — Prowlarr finds music NZBs (excluding Audio/Video and Audiobooks); Flipside downloads, repairs (PAR2) and extracts them itself. Video-only NZBs and fake releases
     (ones that contain a program such as an `.exe`, a password-protected archive, or no audio) are rejected and deleted.
   - **Soulseek** — a native protocol client with live results; downloads whole release folders.
 - **Browser extension** — `extension/` holds an Edge/Chrome extension that, on Discogs, Rate Your Music, Album Of The
-  Year, AllMusic and YouTube, shows whether the album on the page is available via Deezer, Usenet and Soulseek and
+  Year, AllMusic and YouTube, shows whether the album on the page is available via Tidal, Usenet and Soulseek and
   sends it to Auto-get with one click (or automatically, if you enable it). A switch in its panel limits the
   download to **Usenet only** or **Soulseek only**. Load it unpacked from `edge://extensions`,
   then paste the token from **Settings → Browser extension**. See `extension/README.md`.
@@ -58,7 +56,7 @@ Open **Settings** and fill in the providers you use. Secrets are stored in Windo
 | Provider | What you need |
 | --- | --- |
 | Store | Nothing to set up. Pick the Apple Music country for charts and search (default: United States). |
-| Deezer (Deemix) | Your Deezer `arl` cookie, plus a download folder. |
+| Tidal | Browser sign-in and a download folder. |
 | Usenet | Prowlarr URL + API key, and your Usenet provider's host, username and password. `unrar` and `par2` should be installed for extraction/repair. |
 | Soulseek | Your Soulseek username and password. |
 | Last.fm / Fanart.tv / Discogs | Optional API keys for bios, tags, artist backdrops and release details. |
@@ -69,7 +67,6 @@ For development, copy `.env.example` to `.env` (it is gitignored) and fill it in
 found there are copied into Credential Manager if they are not configured yet:
 
 ```
-DEEMIX_ARL=
 PROWLARR_API=
 LAST_FM=
 LAST_FM_SECRET=
@@ -78,7 +75,11 @@ DISCOGS_CONSUMER_SECRET=
 FANART_TV=
 ```
 
-Default download folders are `Downloads\_Deemix`, `Downloads\_Usenet` and `Downloads\_SoulSeek`.
+Run `./tools/setup-tidal.ps1` once with Python 3.12 or 3.13 and FFmpeg on PATH. Both apps share the helper environment, but each requires its own **Sign in to Tidal** in Settings. Approve the browser prompt and choose a download folder. The app stores its session in Windows Credential Manager. Sign out removes the local Tidal session. Old Tidal credentials are left untouched.
+
+The unofficial tidalapi client requests lossless audio. Only unencrypted FLAC is accepted. FFmpeg produces FLAC or MP3 at 128 or 320 kbps without a lower-quality retry. An unavailable track stops the album before it is published. Use only for music you have permission to save.
+
+Default download folders are `Downloads\_Tidal`, `Downloads\_Usenet` and `Downloads\_SoulSeek`.
 
 ## Development
 
@@ -108,4 +109,4 @@ The updater needs the `TAURI_SIGNING_PRIVATE_KEY` repository secret; its public 
 
 ## Credits
 
-The Deemix, Usenet and Soulseek engines are ported from the author's *Music Library* app.
+The Tidal, Usenet and Soulseek engines are ported from the author's *Music Library* app.

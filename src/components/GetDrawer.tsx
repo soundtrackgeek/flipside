@@ -43,7 +43,7 @@ export default function GetDrawer({
         </div>
         <div className="tabs">
           <button className={`tab${tab === "auto" ? " active" : ""}`} onClick={() => setTab("auto")}><Wand2 size={15} /> Auto</button>
-          <button className={`tab${tab === "deemix" ? " active" : ""}`} onClick={() => setTab("deemix")}><Zap size={15} /> Deezer</button>
+          <button className={`tab${tab === "deemix" ? " active" : ""}`} onClick={() => setTab("deemix")}><Zap size={15} /> Tidal</button>
           <button className={`tab${tab === "usenet" ? " active" : ""}`} onClick={() => setTab("usenet")}><Newspaper size={15} /> Usenet</button>
           <button className={`tab${tab === "soulseek" ? " active" : ""}`} onClick={() => setTab("soulseek")}><Share2 size={15} /> Soulseek</button>
         </div>
@@ -58,9 +58,9 @@ export default function GetDrawer({
   );
 }
 
-/* ------------------------------------------------------------------ Deemix */
+/* ------------------------------------------------------------------ Tidal */
 
-/** Finds the album on Deezer first (the card's own id is Apple Music's). */
+/** Finds the album on Tidal first (the card's own id is Apple Music's). */
 function DeemixTab({ album }: { album: AlbumCard }) {
   const [deezerId, setDeezerId] = useState<string | null | undefined>(album.deezerId ?? undefined);
   const [looking, setLooking] = useState(!album.deezerId);
@@ -77,12 +77,12 @@ function DeemixTab({ album }: { album: AlbumCard }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [album.deezerId, album.artist, album.title]);
 
-  if (looking) return <div className="empty"><Loader2 size={16} className="spin" style={{ verticalAlign: -3 }} /> Looking for it on Deezer...</div>;
+  if (looking) return <div className="empty"><Loader2 size={16} className="spin" style={{ verticalAlign: -3 }} /> Looking for it on Tidal...</div>;
   if (deezerId === undefined) {
-    return <div className="empty">Deezer can't be searched right now (its public API closes in January 2027). Try Usenet or Soulseek.</div>;
+    return <div className="empty">Tidal can't be searched right now. Check your Tidal sign-in in Settings. Try Usenet or Soulseek.</div>;
   }
   if (!deezerId) {
-    return <div className="empty">This album wasn't found on Deezer. Try Usenet or Soulseek.</div>;
+    return <div className="empty">This album wasn't found on Tidal. Try Usenet or Soulseek.</div>;
   }
   return <DeemixTabInner album={{ ...album, deezerId }} deezerId={deezerId} />;
 }
@@ -108,7 +108,7 @@ function DeemixTabInner({ album, deezerId }: { album: AlbumCard; deezerId: strin
   return (
     <>
       <p className="page-sub" style={{ marginTop: 0 }}>
-        Downloads straight from Deezer through your account, tags the files and drops them in your Deezer folder.
+        Downloads straight from Tidal through your account, tags the files and drops them in your Tidal folder.
       </p>
       {error ? <div className="note err">{error}</div> : null}
       {pre?.alreadyDownloaded && !running ? (
@@ -127,7 +127,7 @@ function DeemixTabInner({ album, deezerId }: { album: AlbumCard; deezerId: strin
       <div className="form-actions">
         <button className="btn primary" disabled={running} onClick={() => void startDeemix(album, !!pre?.alreadyDownloaded)}>
           {running ? <Loader2 size={16} className="spin" /> : <CloudDownload size={16} />}
-          {pre?.alreadyDownloaded ? "Download another copy" : "Download from Deezer"}
+          {pre?.alreadyDownloaded ? "Download another copy" : "Download from Tidal"}
         </button>
         <button className="btn ghost" onClick={() => go({ name: "downloads" })}>Open downloads</button>
       </div>
@@ -335,7 +335,7 @@ function SoulseekTab({ album }: { album: AlbumCard }) {
 interface Step { id: StepId; label: string; state: StepState; detail: string }
 
 const INITIAL_STEPS: Step[] = [
-  { id: "deemix", label: "Deezer", state: "pending", detail: "Fastest and tagged, tried first" },
+  { id: "deemix", label: "Tidal", state: "pending", detail: "Fastest and tagged, tried first" },
   { id: "usenet", label: "Usenet", state: "pending", detail: "Best Prowlarr match" },
   { id: "soulseek", label: "Soulseek", state: "pending", detail: "Best complete folder on the network" },
 ];
@@ -382,7 +382,7 @@ function AutoTab({ album, autoStart, only }: { album: AlbumCard; autoStart: bool
       <p className="page-sub" style={{ marginTop: 0 }}>
         {only
           ? `The browser extension asked for ${INITIAL_STEPS.find((s) => s.id === only)?.label} only, so the other providers are skipped.`
-          : "Flipside tries each provider in order and stops at the first one that delivers: Deezer, then Usenet, then Soulseek."}
+          : "Flipside tries each provider in order and stops at the first one that delivers: Tidal, then Usenet, then Soulseek."}
       </p>
       {steps.map((s) => (
         <div className="result" key={s.id} style={{ gridTemplateColumns: "28px 1fr", alignItems: "center", opacity: s.state === "pending" || s.state === "skipped" ? 0.75 : 1 }}>

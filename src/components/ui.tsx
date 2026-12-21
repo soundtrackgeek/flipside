@@ -81,7 +81,7 @@ export function AlbumTile({ album, showYear = false }: { album: AlbumCard; showY
         >
           <Download size={18} />
         </button>
-        <button className="get auto" title="Auto-get: Deezer, then Usenet, then Soulseek" aria-label={`Auto-get ${album.title}`}
+        <button className="get auto" title="Auto-get: Tidal, then Usenet, then Soulseek" aria-label={`Auto-get ${album.title}`}
           onClick={(e) => { e.stopPropagation(); setAuto(true); }}>
           <Wand2 size={18} />
         </button>

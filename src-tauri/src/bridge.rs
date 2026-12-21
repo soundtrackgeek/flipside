@@ -265,7 +265,7 @@ fn handle(app: &AppHandle, mut stream: TcpStream) -> Result<()> {
     }
 }
 
-/// Drops edition noise like "(Deluxe Edition)" so Usenet and Deezer searches match the plain album.
+/// Drops edition noise like "(Deluxe Edition)" so Usenet and Tidal searches match the plain album.
 fn simplify_title(title: &str) -> String {
     let mut out = String::new();
     let mut depth = 0usize;
@@ -296,7 +296,7 @@ fn simplify_title(title: &str) -> String {
 }
 
 /// Tries the title as written, then without edition noise ("OK Computer (Deluxe Edition)" -> "OK Computer").
-/// `find` is the catalog's (Apple Music) or Deezer's album lookup.
+/// `find` is the catalog's (Apple Music) or Tidal's album lookup.
 fn resolve(
     find: fn(&str, &str) -> Result<Option<AlbumCard>>,
     artist: &str,
@@ -316,17 +316,17 @@ fn check(app: &AppHandle, query: &AlbumQuery) -> Result<Value> {
     let artist = query.artist.trim();
     let album = query.album.trim();
 
-    // Deezer: the album has to exist there and a Deezer login has to be saved.
+    // Tidal: the album has to exist there and a Tidal login has to be saved.
     let deezer = match resolve(crate::deezer::resolve_album, artist, album) {
         Ok(Some(card)) => {
             let arl = crate::deemix::credential_status().map(|s| s.configured).unwrap_or(false);
             json!({
                 "state": if arl { "found" } else { "needs-login" },
-                "detail": if arl { format!("{} - {}", card.artist, card.title) } else { "On Deezer, but no Deezer ARL is saved".to_owned() },
+                "detail": if arl { format!("{} - {}", card.artist, card.title) } else { "On Tidal, but sign in to Tidal first".to_owned() },
                 "id": card.id, "cover": card.cover, "tracks": card.track_count, "year": card.year,
             })
         }
-        Ok(None) => json!({ "state": "missing", "detail": "Not on Deezer" }),
+        Ok(None) => json!({ "state": "missing", "detail": "Not on Tidal" }),
         Err(error) => json!({ "state": "error", "detail": format!("{error:#}") }),
     };
 
@@ -373,8 +373,8 @@ fn get(app: &AppHandle, query: &AlbumQuery) -> Result<Value> {
     let artist = query.artist.trim();
     let album = query.album.trim();
     let source = parse_source(query.source.as_deref())?;
-    // The catalog card (cover, track count) when Apple Music has the album, and the Deezer id when
-    // Deezer has it. Without either, Auto-get still tries Usenet and Soulseek.
+    // The catalog card (cover, track count) when Apple Music has the album, and the Tidal id when
+    // Tidal has it. Without either, Auto-get still tries Usenet and Soulseek.
     let deezer_id = resolve(crate::deezer::resolve_album, artist, album).ok().flatten().and_then(|card| card.deezer_id);
     let mut card = resolve(catalog::resolve_album, artist, album).ok().flatten().unwrap_or_else(|| AlbumCard {
         id: String::new(),

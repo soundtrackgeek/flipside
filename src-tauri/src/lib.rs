@@ -1,4 +1,4 @@
-//! Flipside: a visual store for music with Usenet, Deezer and Soulseek downloads.
+//! Flipside: a visual store for music with Usenet, Tidal and Soulseek downloads.
 #![allow(dead_code, unused_imports)] // Provider modules are ported whole; not every API is surfaced in the UI yet.
 
 mod activity;
@@ -139,8 +139,8 @@ async fn catalog_resolve_artist(name: String) -> Result<Option<catalog::ArtistCa
     blocking(move || catalog::resolve_artist(&name)).await
 }
 
-/// The Deezer album id for an artist and title, for the Deezer download step. Errors once
-/// Deezer closes its public API (January 2027); callers then skip Deezer.
+/// Look up a Tidal album by artist and title for downloading.
+/// Auto-get continues with the other providers if the lookup fails.
 #[cfg(not(test))]
 #[tauri::command]
 #[specta::specta]
@@ -244,7 +244,7 @@ async fn keys_delete(id: String) -> Result<Vec<keys::KeyStatus>, String> {
     blocking(move || keys::delete(&id)).await
 }
 
-// --- Deemix (Deezer) -------------------------------------------------------------
+// --- Tidal -------------------------------------------------------------
 
 #[cfg(not(test))]
 #[tauri::command]
@@ -294,7 +294,7 @@ async fn download_deemix_album(
     activity::record(
         "download",
         serde_json::json!({
-            "service": "deezer",
+            "service": "tidal",
             "albumId": summary.album_id,
             "artist": summary.artist,
             "album": summary.album,

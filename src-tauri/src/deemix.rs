@@ -3,15 +3,11 @@ use chrono::Utc;
 use keyring::Entry;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::time::Duration;
 use zeroize::Zeroizing;
 
-const KEYRING_SERVICE: &str = "com.soundtrackgeek.flipside.deemix";
-const KEYRING_USER: &str = "arl";
-const DEEZER_GATEWAY_URL: &str = "https://www.deezer.com/ajax/gw-light.php";
-const DEEZER_ALBUM_SEARCH_URL: &str = "https://api.deezer.com/search/album";
+const KEYRING_SERVICE: &str = "com.soundtrackgeek.flipside.tidal";
+const KEYRING_USER: &str = "oauth";
 const MAX_SEARCH_LENGTH: usize = 300;
-
 #[derive(Debug, Clone, Serialize, PartialEq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DeemixCredentialStatus {
@@ -71,136 +67,16 @@ pub struct DeemixAlbumSearchResponse {
 
 fn credential_entry() -> Result<Entry> {
     Entry::new(KEYRING_SERVICE, KEYRING_USER)
-        .context("Could not open Windows Credential Manager for Deemix")
+        .context("Could not open Windows Credential Manager for Tidal")
 }
 
-fn stored_arl() -> Result<Option<Zeroizing<String>>> {
+fn stored_session() -> Result<Option<Zeroizing<String>>> {
     match credential_entry()?.get_password() {
         Ok(value) if !value.trim().is_empty() => Ok(Some(Zeroizing::new(value))),
         Ok(_) | Err(keyring::Error::NoEntry) => Ok(None),
         Err(error) => {
-            Err(error).context("Could not read the Deemix ARL from Windows Credential Manager")
+            Err(error).context("Could not read the Tidal session from Windows Credential Manager")
         }
-    }
-}
-
-fn require_stored_arl() -> Result<Zeroizing<String>> {
-    stored_arl()?.context("No Deemix ARL is configured. Add it in Settings > Providers.")
-}
-
-pub(crate) fn stored_arl_for_download() -> Result<Zeroizing<String>> {
-    require_stored_arl()
-}
-
-fn normalize_arl(value: String) -> Result<Zeroizing<String>> {
-    let source = Zeroizing::new(value);
-    let normalized = Zeroizing::new(
-        source
-            .chars()
-            .filter(|character| !character.is_whitespace())
-            .collect::<String>(),
-    );
-    if !(32..=512).contains(&normalized.len())
-        || !normalized
-            .chars()
-            .all(|character| character.is_ascii_hexdigit())
-    {
-        bail!("Enter a valid Deezer ARL cookie value.")
-    }
-    Ok(normalized)
-}
-
-fn response_json(response: ureq::Response, context: &str) -> Result<Value> {
-    response
-        .into_json::<Value>()
-        .with_context(|| format!("{context} returned an unreadable response"))
-}
-
-fn gateway_profile_with_arl(arl: &str) -> Result<DeemixConnectionTest> {
-    let cookie = Zeroizing::new(format!("arl={arl}"));
-    // Keep account cookies out of the shared public-provider connection pool.
-    let response = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(30))
-        .timeout_connect(Duration::from_secs(10))
-        .redirects(0)
-        .user_agent(crate::http::BROWSER_USER_AGENT)
-        .build()
-        .post(DEEZER_GATEWAY_URL)
-        .query("api_version", "1.0")
-        .query("api_token", "null")
-        .query("input", "3")
-        .query("method", "deezer.getUserData")
-        .set("Accept", "application/json")
-        .set("Content-Type", "application/json")
-        .set("Cookie", cookie.as_str())
-        .send_json(json!({}))
-        .map_err(|error| match error {
-            ureq::Error::Status(status, _) => {
-                anyhow::anyhow!("Deezer rejected the ARL validation request ({status}).")
-            }
-            ureq::Error::Transport(_) => {
-                anyhow::anyhow!("Could not reach Deezer to validate the ARL.")
-            }
-        })?;
-    let payload = response_json(response, "Deezer ARL validation")?;
-    profile_from_gateway(&payload)
-}
-
-fn profile_from_gateway(payload: &Value) -> Result<DeemixConnectionTest> {
-    if has_gateway_error(payload.get("error")) {
-        bail!("Deezer rejected the ARL validation request.")
-    }
-    let user = payload
-        .pointer("/results/USER")
-        .context("Deezer did not return an account for this ARL.")?;
-    let user_id = scalar_string(user.get("USER_ID")).unwrap_or_default();
-    if user_id.is_empty() || user_id == "0" {
-        bail!("The Deezer ARL is invalid or expired.")
-    }
-    let account_name = user
-        .get("BLOG_NAME")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("Deezer account")
-        .chars()
-        .take(200)
-        .collect::<String>();
-    let options = user.get("OPTIONS").unwrap_or(&Value::Null);
-    let can_stream_hq =
-        flexible_bool(options.get("web_hq")) || flexible_bool(options.get("mobile_hq"));
-    let can_stream_lossless =
-        flexible_bool(options.get("web_lossless")) || flexible_bool(options.get("mobile_lossless"));
-    let country = options
-        .get("license_country")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| value.len() == 2 && value.chars().all(|c| c.is_ascii_alphabetic()))
-        .map(|value| value.to_ascii_uppercase());
-    let quality = if can_stream_lossless {
-        "Lossless streaming is available."
-    } else if can_stream_hq {
-        "High-quality streaming is available."
-    } else {
-        "The account connected, but high-quality streaming was not reported."
-    };
-    Ok(DeemixConnectionTest {
-        account_name,
-        user_id,
-        country,
-        can_stream_hq,
-        can_stream_lossless,
-        message: format!("Connected to Deezer. {quality}"),
-    })
-}
-
-fn has_gateway_error(error: Option<&Value>) -> bool {
-    match error {
-        None | Some(Value::Null) => false,
-        Some(Value::Array(values)) => !values.is_empty(),
-        Some(Value::Object(values)) => !values.is_empty(),
-        Some(Value::String(value)) => !value.trim().is_empty(),
-        Some(_) => true,
     }
 }
 
@@ -276,13 +152,10 @@ fn parse_album_matches(
     request: &DeemixAlbumSearchRequest,
     limit: usize,
 ) -> Result<(usize, Vec<DeemixAlbumMatch>)> {
-    if has_gateway_error(payload.get("error")) {
-        bail!("Deezer rejected the album search request.")
-    }
     let data = payload
         .get("data")
         .and_then(Value::as_array)
-        .context("Deezer returned an unreadable album search response")?;
+        .context("Tidal returned an unreadable album search response")?;
     let total = payload
         .get("total")
         .and_then(Value::as_u64)
@@ -310,8 +183,8 @@ fn parse_album_matches(
                 year,
             );
             Some(DeemixAlbumMatch {
-                deezer_url: format!("https://www.deezer.com/album/{id}"),
-                id,
+                deezer_url: format!("https://tidal.com/browse/album/{id}"),
+                id: format!("t-{id}"),
                 title,
                 artist,
                 year,
@@ -333,7 +206,9 @@ fn parse_album_matches(
         .collect::<Vec<_>>();
     // An album and its title single score the same, so full albums with more tracks go first.
     let is_album = |m: &DeemixAlbumMatch| {
-        m.record_type.as_deref().is_some_and(|kind| kind.eq_ignore_ascii_case("album"))
+        m.record_type
+            .as_deref()
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("album"))
     };
     matches.sort_by(|left, right| {
         right
@@ -362,18 +237,18 @@ fn validate_search_request(request: &mut DeemixAlbumSearchRequest) -> Result<usi
         .take(MAX_SEARCH_LENGTH)
         .collect();
     if request.title.is_empty() || request.artist.is_empty() {
-        bail!("A Deemix album search needs both an artist and album title.")
+        bail!("A Tidal album search needs both an artist and album title.")
     }
     if let Some(year) = request.year {
         if !(1000..=3000).contains(&year) {
-            bail!("The Deemix search year is outside the supported range.")
+            bail!("The Tidal search year is outside the supported range.")
         }
     }
     Ok(request.limit.unwrap_or(8).clamp(1, 25))
 }
 
 pub fn credential_status() -> Result<DeemixCredentialStatus> {
-    let configured = stored_arl()?.is_some();
+    let configured = stored_session()?.is_some();
     Ok(DeemixCredentialStatus {
         configured,
         source: if configured {
@@ -384,45 +259,131 @@ pub fn credential_status() -> Result<DeemixCredentialStatus> {
     })
 }
 
-pub fn save_arl(arl: String) -> Result<DeemixConnectionTest> {
-    let arl = normalize_arl(arl)?;
-    let profile = gateway_profile_with_arl(&arl)?;
-    credential_entry()?
-        .set_password(&arl)
-        .context("Could not save the Deemix ARL in Windows Credential Manager")?;
-    Ok(profile)
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::Mutex;
+
+static SESSION_LOCK: Mutex<()> = Mutex::new(());
+
+pub(crate) struct Worker {
+    child: Child,
+    output: BufReader<ChildStdout>,
+    session: Option<Zeroizing<String>>,
 }
 
-/// Stores an ARL without a network round-trip (used when seeding from `.env`).
-pub(crate) fn seed_arl_if_missing(value: &str) -> Result<bool> {
-    if stored_arl()?.is_some() {
-        return Ok(false);
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
-    let arl = normalize_arl(value.to_owned())?;
-    credential_entry()?
-        .set_password(&arl)
-        .context("Could not save the Deemix ARL in Windows Credential Manager")?;
-    Ok(true)
+}
+
+fn python() -> Result<std::path::PathBuf> {
+    let path =
+        std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").context("Missing LocalAppData")?)
+            .join("MusicTidal/venv/Scripts/python.exe");
+    if !path.is_file() {
+        bail!("Tidal helper is unavailable. Run tools/setup-tidal.ps1.");
+    }
+    Ok(path)
+}
+
+impl Worker {
+    fn start(session: Option<Zeroizing<String>>) -> Result<Self> {
+        let mut cmd = Command::new(python()?);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        let mut child = cmd
+            .args(["-I", "-c", include_str!("tidal.py")])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("Could not launch the Tidal helper")?;
+        let output = BufReader::new(child.stdout.take().context("Missing Tidal output")?);
+        Ok(Self {
+            child,
+            output,
+            session,
+        })
+    }
+
+    pub(crate) fn connect() -> Result<(Self, Value)> {
+        let token = stored_session()?.context("Sign in to Tidal in Settings first.")?;
+        let req = json!({"op":"connect","session":token.as_str()});
+        let mut worker = Self::start(Some(token))?;
+        let profile = worker.call(req)?;
+        Ok((worker, profile))
+    }
+
+    pub(crate) fn call(&mut self, request: Value) -> Result<Value> {
+        let stdin = self.child.stdin.as_mut().context("Tidal helper stopped")?;
+        writeln!(stdin, "{request}")?;
+        let mut line = Zeroizing::new(String::new());
+        self.output.read_line(&mut line)?;
+        let response: Value = serde_json::from_str(&line)
+            .context("Tidal helper failed. Run tools/setup-tidal.ps1.")?;
+        if let Some(error) = response["error"].as_str() {
+            bail!("{error}");
+        }
+        let token = response["session"]
+            .as_str()
+            .context("Missing Tidal session")?;
+        if self.session.as_ref().map(|v| v.as_str()) != Some(token) {
+            let _guard = SESSION_LOCK
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Tidal session unavailable"))?;
+            if self.session.is_none() || stored_session()? == self.session {
+                credential_entry()?
+                    .set_password(token)
+                    .context("Could not store Tidal session")?;
+            }
+            self.session = Some(Zeroizing::new(token.to_owned()));
+        }
+        Ok(response["data"].clone())
+    }
+}
+
+fn profile(data: Value) -> Result<DeemixConnectionTest> {
+    let user_id = data["user"]
+        .as_str()
+        .context("Missing Tidal user")?
+        .to_owned();
+    Ok(DeemixConnectionTest {
+        account_name: format!("Tidal {user_id}"),
+        user_id,
+        country: data["country"].as_str().map(str::to_owned),
+        can_stream_hq: false,
+        can_stream_lossless: false,
+        message: "Connected to Tidal. Audio availability varies by track.".to_owned(),
+    })
+}
+
+pub fn save_arl(_: String) -> Result<DeemixConnectionTest> {
+    profile(Worker::start(None)?.call(json!({"op":"login"}))?)
 }
 
 pub fn delete_arl() -> Result<DeemixCredentialStatus> {
+    let _guard = SESSION_LOCK
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Tidal session unavailable"))?;
     match credential_entry()?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => credential_status(),
-        Err(error) => {
-            Err(error).context("Could not remove the Deemix ARL from Windows Credential Manager")
-        }
+        Err(error) => Err(error).context("Could not remove Tidal sign-in"),
     }
 }
 
 pub fn test_connection() -> Result<DeemixConnectionTest> {
-    let arl = require_stored_arl()?;
-    gateway_profile_with_arl(&arl)
+    profile(Worker::connect()?.1)
 }
 
-pub(crate) fn validate_search_connection() -> Result<()> {
-    let arl = require_stored_arl()?;
-    gateway_profile_with_arl(&arl)?;
-    Ok(())
+pub(crate) fn search(query: &str, limit: usize) -> Result<Value> {
+    Worker::connect()?
+        .0
+        .call(json!({"op":"search","query":query,"limit":limit}))
 }
 
 pub(crate) fn search_albums_after_validation(
@@ -430,22 +391,7 @@ pub(crate) fn search_albums_after_validation(
 ) -> Result<DeemixAlbumSearchResponse> {
     let limit = validate_search_request(&mut request)?;
     let query = format!("{} {}", request.artist, request.title);
-    let limit_text = limit.to_string();
-    let response = crate::http::get(DEEZER_ALBUM_SEARCH_URL)
-        .query("q", &query)
-        .query("index", "0")
-        .query("limit", &limit_text)
-        .set("Accept", "application/json")
-        .call()
-        .map_err(|error| match error {
-            ureq::Error::Status(status, _) => {
-                anyhow::anyhow!("Deezer rejected the album search request ({status}).")
-            }
-            ureq::Error::Transport(_) => {
-                anyhow::anyhow!("Could not reach Deezer for the album search.")
-            }
-        })?;
-    let payload = response_json(response, "Deezer album search")?;
+    let payload = search(&query, limit)?;
     let (total, matches) = parse_album_matches(&payload, &request, limit)?;
     Ok(DeemixAlbumSearchResponse {
         query,
@@ -456,55 +402,12 @@ pub(crate) fn search_albums_after_validation(
 }
 
 pub fn search_albums(request: DeemixAlbumSearchRequest) -> Result<DeemixAlbumSearchResponse> {
-    validate_search_connection()?;
     search_albums_after_validation(request)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn normalizes_and_validates_arl_values() {
-        let arl = normalize_arl(format!("  {}\n", "aB".repeat(40))).expect("valid ARL");
-        assert_eq!(arl.as_str(), "aB".repeat(40));
-        assert!(normalize_arl("not-a-cookie".to_string()).is_err());
-        assert!(normalize_arl("ab12".to_string()).is_err());
-    }
-
-    #[test]
-    fn parses_connected_account_without_exposing_credentials() {
-        let payload = json!({
-            "error": [],
-            "results": {
-                "USER": {
-                    "USER_ID": 12345,
-                    "BLOG_NAME": "Paid account",
-                    "OPTIONS": {
-                        "web_hq": true,
-                        "web_lossless": 1,
-                        "license_country": "no"
-                    }
-                }
-            }
-        });
-        let profile = profile_from_gateway(&payload).expect("profile");
-        assert_eq!(profile.account_name, "Paid account");
-        assert_eq!(profile.user_id, "12345");
-        assert_eq!(profile.country.as_deref(), Some("NO"));
-        assert!(profile.can_stream_hq);
-        assert!(profile.can_stream_lossless);
-    }
-
-    #[test]
-    fn rejects_an_expired_account_session() {
-        let payload = json!({
-            "error": [],
-            "results": { "USER": { "USER_ID": 0 } }
-        });
-        assert!(profile_from_gateway(&payload).is_err());
-    }
-
     #[test]
     fn ranks_exact_album_matches_first() {
         let request = DeemixAlbumSearchRequest {
@@ -538,28 +441,18 @@ mod tests {
         });
         let (total, matches) = parse_album_matches(&payload, &request, 8).expect("matches");
         assert_eq!(total, 2);
-        assert_eq!(matches[0].id, "22");
+        assert_eq!(matches[0].id, "t-22");
         assert_eq!(matches[0].match_level, "exact");
         assert_eq!(matches[0].match_score, 100);
         assert!(matches[0].explicit);
-        assert_eq!(matches[0].deezer_url, "https://www.deezer.com/album/22");
+        assert_eq!(matches[0].deezer_url, "https://tidal.com/browse/album/22");
     }
 }
-
 #[cfg(test)]
-mod live_tests {
-    /// Needs a stored ARL and network: `cargo test --lib live_deemix -- --ignored --nocapture`.
-    #[test]
-    #[ignore]
-    fn live_deemix_connection_and_search() {
-        let test = super::test_connection().expect("ARL should authenticate");
-        println!("deezer account ok: country={:?} hq={} lossless={}", test.country, test.can_stream_hq, test.can_stream_lossless);
-        let found = super::search_albums(super::DeemixAlbumSearchRequest {
-            artist: "Daft Punk".into(),
-            title: "Discovery".into(),
-            year: Some(2001),
-            limit: None,
-        });
-        println!("search ok: {}", found.is_ok());
-    }
+#[test]
+#[ignore = "Interactive Tidal sign-in. Saves this app's session in Windows Credential Manager."]
+fn tidal_interactive_login() {
+    save_arl(String::new()).expect("Tidal browser login");
+    assert!(credential_status().unwrap().configured);
+    test_connection().expect("restore session");
 }

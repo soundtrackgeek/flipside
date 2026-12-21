@@ -1,36 +1,25 @@
 use anyhow::{anyhow, bail, Context, Result};
-use blowfish::Blowfish;
-use cbc::cipher::{block_padding::NoPadding, BlockDecryptMut, KeyIvInit};
 use chrono::Utc;
-use cookie::Cookie;
-use cookie_store::CookieStore;
 use id3::frame::{ExtendedText, InvolvedPeopleList, InvolvedPeopleListItem, Picture, PictureType};
 use id3::{Tag, TagLike, Version};
-use md5::{Digest, Md5};
 use metaflac::block::PictureType as FlacPictureType;
 use metaflac::Tag as FlacTag;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 #[cfg(not(test))]
-use tauri::{AppHandle, };
-use url::Url;
-use zeroize::Zeroizing;
+use tauri::AppHandle;
 use tauri_specta::Event as _;
+use url::Url;
 
-const DEEZER_GATEWAY_URL: &str = "https://www.deezer.com/ajax/gw-light.php";
-const DEEZER_MEDIA_URL: &str = "https://media.deezer.com/v1/get_url";
 const DEEMIX_USER_AGENT: &str = crate::http::BROWSER_USER_AGENT;
-const STREAM_CHUNK_SIZE: usize = 2048;
 const MAX_ARTWORK_BYTES: u64 = 20 * 1024 * 1024;
-const MAX_ALBUM_TRACKS: usize = 500;
-const MAX_MEDIA_FALLBACKS: usize = 8;
 const MAX_PATH_SEGMENT_CHARS: usize = 96;
 static DOWNLOAD_LOCK: Mutex<()> = Mutex::new(());
 
@@ -134,22 +123,6 @@ impl DownloadQuality {
         }
     }
 
-    fn deezer_format(self) -> &'static str {
-        match self {
-            Self::Mp3_128 => "MP3_128",
-            Self::Mp3_320 => "MP3_320",
-            Self::Flac => "FLAC",
-        }
-    }
-
-    fn filesize_field(self) -> &'static str {
-        match self {
-            Self::Mp3_128 => "FILESIZE_MP3_128",
-            Self::Mp3_320 => "FILESIZE_MP3_320",
-            Self::Flac => "FILESIZE_FLAC",
-        }
-    }
-
     fn display_name(self) -> &'static str {
         match self {
             Self::Mp3_128 => "MP3 128 kbps",
@@ -164,28 +137,9 @@ impl DownloadQuality {
             Self::Flac => "flac",
         }
     }
-
-    fn fallback_candidates(self, allow_fallback: bool) -> Vec<Self> {
-        if !allow_fallback {
-            return vec![self];
-        }
-        match self {
-            Self::Flac => vec![Self::Flac, Self::Mp3_320, Self::Mp3_128],
-            Self::Mp3_320 => vec![Self::Mp3_320, Self::Mp3_128],
-            Self::Mp3_128 => vec![Self::Mp3_128],
-        }
-    }
 }
 
-struct AuthenticatedSession {
-    agent: ureq::Agent,
-    api_token: Zeroizing<String>,
-    license_token: Zeroizing<String>,
-    can_stream_hq: bool,
-    can_stream_lossless: bool,
-}
-
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
 struct AlbumMetadata {
     id: String,
     title: String,
@@ -202,10 +156,10 @@ struct AlbumMetadata {
     tracks: Vec<TrackMetadata>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
 struct TrackMetadata {
     id: String,
-    media_id: String,
+
     title: String,
     artists: Vec<String>,
     track_number: u32,
@@ -216,9 +170,8 @@ struct TrackMetadata {
     copyright: Option<String>,
     composers: Vec<String>,
     involved_people: Vec<(String, String)>,
-    track_token: Zeroizing<String>,
-    track_token_expires_at: Option<u64>,
-    fallback_id: Option<String>,
+
+    #[serde(skip, default = "default_quality")]
     download_quality: DownloadQuality,
 }
 
@@ -307,7 +260,7 @@ fn record_download_receipt(
             source,
         ],
     )
-    .context("Could not record the Deemix download receipt")?;
+    .context("Could not record the Tidal download receipt")?;
     Ok(())
 }
 
@@ -398,7 +351,7 @@ pub fn download_album_for_app(
     validate_request(&mut input)?;
     let _download_guard = DOWNLOAD_LOCK
         .lock()
-        .map_err(|_| anyhow!("The Deemix download queue is unavailable."))?;
+        .map_err(|_| anyhow!("The Tidal download queue is unavailable."))?;
     let settings = crate::db::settings_for_app(app)?;
     let quality = DownloadQuality::from_setting(&settings.deemix_download_quality);
     let root = validate_download_root(&settings.deemix_download_path)?;
@@ -424,16 +377,22 @@ pub fn download_album_for_app(
         app,
         &input,
         "metadata",
-        "Validating Deezer and loading album metadata…",
+        "Validating Tidal and loading album metadata…",
         None,
         0,
         0,
     );
 
-    let mut session = authenticate()?;
-    let quality_candidates =
-        account_quality_candidates(&session, quality, settings.deemix_download_fallback)?;
-    let mut album = fetch_album(&mut session, &input.album_id, &quality_candidates)?;
+    let (mut session, _) = crate::deemix::Worker::connect()?;
+    let mut album: AlbumMetadata =
+        serde_json::from_value(session.call(json!({"op":"album","id":&input.album_id[2..]}))?)
+            .context("Could not read Tidal album metadata")?;
+    if album.id != input.album_id || album.tracks.is_empty() {
+        bail!("Tidal returned the wrong album or an empty track list.");
+    }
+    for track in &mut album.tracks {
+        track.download_quality = quality;
+    }
     let base_destination = destination_path(&root, &album, &settings.deemix_download_organization)?;
     let destination = if input.allow_duplicate {
         next_available_destination(&base_destination)?
@@ -452,14 +411,13 @@ pub fn download_album_for_app(
     if stage_path.exists() {
         bail!("A staging folder for this download already exists. Try the download again.");
     }
-    fs::create_dir(&stage_path).context("Could not create the Deemix staging folder")?;
+    fs::create_dir(&stage_path).context("Could not create the Tidal staging folder")?;
 
     let result = download_album_to_stage(
         app,
         &input,
         &mut session,
         &mut album,
-        &quality_candidates,
         &stage_path,
     )
         .and_then(|(cover_name, warning)| {
@@ -558,9 +516,8 @@ pub fn download_album_for_app(
 fn download_album_to_stage(
     app: &AppHandle,
     input: &DeemixAlbumDownloadRequest,
-    session: &mut AuthenticatedSession,
+    session: &mut crate::deemix::Worker,
     album: &mut AlbumMetadata,
-    quality_candidates: &[DownloadQuality],
     stage_path: &Path,
 ) -> Result<(Option<String>, Option<String>)> {
     emit_progress(
@@ -582,7 +539,7 @@ fn download_album_to_stage(
             }
             Err(error) => {
                 let warning = format!(
-                    "Downloaded without artwork because Deezer artwork was unavailable: {error}"
+                    "Downloaded without artwork because Tidal artwork was unavailable: {error}"
                 );
                 emit_progress(
                     app,
@@ -598,13 +555,13 @@ fn download_album_to_stage(
         },
         None => {
             let warning =
-                "Downloaded without artwork because Deezer did not provide an album image."
+                "Downloaded without artwork because Tidal did not provide an album image."
                     .to_string();
             emit_progress(
                 app,
                 input,
                 "artwork",
-                "Deezer did not provide album artwork; continuing with the audio download.",
+                "Tidal did not provide album artwork; continuing with the audio download.",
                 None,
                 0,
                 album.tracks.len(),
@@ -626,18 +583,11 @@ fn download_album_to_stage(
             completed,
             album.tracks.len(),
         );
-        let (media_url, media_id) = {
-            let track = &mut album.tracks[index];
-            let media_url = authorize_track_media(session, track, quality_candidates)?;
-            (media_url, track.media_id.clone())
-        };
         let track = &album.tracks[index];
         let file_name = unique_track_filename(track, album.disc_total, &mut used_names);
         let final_path = stage_path.join(&file_name);
         let part_path = stage_path.join(format!("{file_name}.part"));
-        download_and_decrypt_track(&media_url, &media_id, &part_path)
-            .with_context(|| format!("Could not download {}", track.title))?;
-
+        session.call(json!({"op":"track","id":track.id,"path":part_path,"quality":track.download_quality.setting_value()}))?;
         emit_progress(
             app,
             input,
@@ -667,14 +617,15 @@ fn emit_progress(
     total_tracks: usize,
 ) {
     let _ = crate::events::DeemixDownloadProgress(DeemixAlbumDownloadProgress {
-            request_id: input.request_id.clone(),
-            album_id: input.album_id.clone(),
-            phase: phase.to_string(),
-            message: message.to_string(),
-            current_track,
-            completed_tracks,
-            total_tracks,
-        }).emit(app);
+        request_id: input.request_id.clone(),
+        album_id: input.album_id.clone(),
+        phase: phase.to_string(),
+        message: message.to_string(),
+        current_track,
+        completed_tracks,
+        total_tracks,
+    })
+    .emit(app);
 }
 
 fn validate_request(input: &mut DeemixAlbumDownloadRequest) -> Result<()> {
@@ -694,7 +645,7 @@ fn validate_request(input: &mut DeemixAlbumDownloadRequest) -> Result<()> {
             .chars()
             .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
     {
-        bail!("The Deemix download request ID is invalid.");
+        bail!("The Tidal download request ID is invalid.");
     }
     Ok(())
 }
@@ -714,14 +665,9 @@ fn preflight_request_from_download(
 
 fn validate_preflight_request(input: &mut DeemixAlbumDownloadPreflightRequest) -> Result<()> {
     input.album_id = input.album_id.trim().to_string();
-    if input.album_id.is_empty()
-        || input.album_id.len() > 20
-        || !input
-            .album_id
-            .chars()
-            .all(|character| character.is_ascii_digit())
-    {
-        bail!("The selected Deezer album ID is invalid.");
+    let id = input.album_id.strip_prefix("t-").unwrap_or("");
+    if id.is_empty() || id.len() > 20 || !id.bytes().all(|b| b.is_ascii_digit()) {
+        bail!("The selected Tidal album ID is invalid.");
     }
     if input.wish_list_item_id.is_some_and(|id| id <= 0) {
         bail!("The Wish List download context is invalid.");
@@ -760,34 +706,9 @@ fn is_uuid(value: &str) -> bool {
         })
 }
 
-fn account_quality_candidates(
-    session: &AuthenticatedSession,
-    preferred: DownloadQuality,
-    allow_fallback: bool,
-) -> Result<Vec<DownloadQuality>> {
-    let candidates = preferred
-        .fallback_candidates(allow_fallback)
-        .into_iter()
-        .filter(|quality| match quality {
-            DownloadQuality::Flac => session.can_stream_lossless,
-            DownloadQuality::Mp3_320 => session.can_stream_hq,
-            DownloadQuality::Mp3_128 => true,
-        })
-        .collect::<Vec<_>>();
-    if !candidates.is_empty() {
-        return Ok(candidates);
-    }
-    match preferred {
-        DownloadQuality::Flac => bail!(
-            "This Deezer account does not report lossless streaming. Enable quality fallback or reconnect an account with lossless access."
-        ),
-        DownloadQuality::Mp3_320 => bail!(
-            "This Deezer account does not report high-quality streaming. Enable quality fallback or reconnect an account with HQ access."
-        ),
-        DownloadQuality::Mp3_128 => bail!("This Deezer account cannot stream MP3 128 kbps."),
-    }
+fn default_quality() -> DownloadQuality {
+    DownloadQuality::Flac
 }
-
 fn quality_breakdown(album: &AlbumMetadata) -> String {
     [
         DownloadQuality::Flac,
@@ -811,686 +732,45 @@ fn quality_breakdown(album: &AlbumMetadata) -> String {
 fn validate_download_root(value: &str) -> Result<PathBuf> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
-        bail!("Choose a Deemix download folder in Settings > Providers first.");
+        bail!("Choose a Tidal download folder in Settings > Providers first.");
     }
     let root = PathBuf::from(trimmed);
     if !root.is_absolute() {
-        bail!("The configured Deemix download folder must be an absolute path.");
+        bail!("The configured Tidal download folder must be an absolute path.");
     }
     if !root.is_dir() {
-        bail!("The configured Deemix download folder does not exist or is not a folder.");
+        bail!("The configured Tidal download folder does not exist or is not a folder.");
     }
     root.canonicalize()
-        .context("Could not resolve the configured Deemix download folder")
-}
-
-fn authenticate() -> Result<AuthenticatedSession> {
-    let arl = crate::deemix::stored_arl_for_download()?;
-    let agent = authenticated_api_agent(&arl)?;
-    let payload = gateway_request(&agent, "null", "deezer.getUserData", json!({}))?;
-    if has_api_error(payload.get("error")) {
-        bail!(gateway_failure_message(
-            "deezer.getUserData",
-            payload.get("error"),
-            false
-        ));
-    }
-    let user_data = gateway_results(&payload)?;
-    let user_id = scalar_string(user_data.pointer("/USER/USER_ID")).unwrap_or_default();
-    if user_id.is_empty() || user_id == "0" {
-        bail!("The stored Deezer ARL is invalid or expired.");
-    }
-    let api_token = required_string(user_data.get("checkForm"), "Deezer API token")?;
-    let license_token = required_string(
-        user_data.pointer("/USER/OPTIONS/license_token"),
-        "Deezer media license",
-    )?;
-    let options = user_data.pointer("/USER/OPTIONS").unwrap_or(&Value::Null);
-    let can_stream_hq =
-        flexible_bool(options.get("web_hq")) || flexible_bool(options.get("mobile_hq"));
-    let can_stream_lossless =
-        flexible_bool(options.get("web_lossless")) || flexible_bool(options.get("mobile_lossless"));
-    Ok(AuthenticatedSession {
-        agent,
-        api_token: Zeroizing::new(api_token),
-        license_token: Zeroizing::new(license_token),
-        can_stream_hq,
-        can_stream_lossless,
-    })
-}
-
-fn gateway_request(
-    agent: &ureq::Agent,
-    api_token: &str,
-    method: &str,
-    args: Value,
-) -> Result<Value> {
-    gateway_request_at(agent, DEEZER_GATEWAY_URL, api_token, method, args)
-}
-
-fn gateway_request_at(
-    agent: &ureq::Agent,
-    endpoint: &str,
-    api_token: &str,
-    method: &str,
-    args: Value,
-) -> Result<Value> {
-    let response = agent
-        .post(endpoint)
-        .query("api_version", "1.0")
-        .query("api_token", api_token)
-        .query("input", "3")
-        .query("method", method)
-        .set("Accept", "application/json")
-        .set("Content-Type", "application/json")
-        .set("User-Agent", DEEMIX_USER_AGENT)
-        .send_json(args)
-        .map_err(|error| network_error(error, "Deezer gateway"))?;
-    response
-        .into_json::<Value>()
-        .context("Deezer gateway returned an unreadable response")
-}
-
-fn gateway_results(payload: &Value) -> Result<Value> {
-    payload
-        .get("results")
-        .cloned()
-        .context("Deezer returned no result for the authenticated metadata request")
-}
-
-fn gateway_call(session: &mut AuthenticatedSession, method: &str, args: Value) -> Result<Value> {
-    gateway_call_at(session, DEEZER_GATEWAY_URL, method, args)
-}
-
-fn gateway_call_at(
-    session: &mut AuthenticatedSession,
-    endpoint: &str,
-    method: &str,
-    args: Value,
-) -> Result<Value> {
-    let mut refreshed_token = false;
-    loop {
-        let payload = gateway_request_at(
-            &session.agent,
-            endpoint,
-            &session.api_token,
-            method,
-            args.clone(),
-        )?;
-        let error = payload.get("error");
-        if !has_api_error(error) {
-            return gateway_results(&payload);
-        }
-        if !refreshed_token && gateway_requires_token_refresh(error) {
-            refresh_authenticated_session_at(session, endpoint)?;
-            refreshed_token = true;
-            continue;
-        }
-        bail!(gateway_failure_message(method, error, refreshed_token));
-    }
-}
-
-fn refresh_authenticated_session_at(
-    session: &mut AuthenticatedSession,
-    endpoint: &str,
-) -> Result<()> {
-    let payload = gateway_request_at(
-        &session.agent,
-        endpoint,
-        "null",
-        "deezer.getUserData",
-        json!({}),
-    )?;
-    if has_api_error(payload.get("error")) {
-        bail!(gateway_failure_message(
-            "deezer.getUserData",
-            payload.get("error"),
-            true
-        ));
-    }
-    let user_data = gateway_results(&payload)?;
-    let user_id = scalar_string(user_data.pointer("/USER/USER_ID")).unwrap_or_default();
-    if user_id.is_empty() || user_id == "0" {
-        bail!("The stored Deezer ARL is invalid or expired. Reconnect it in Settings > Providers.");
-    }
-    session.api_token = Zeroizing::new(required_string(
-        user_data.get("checkForm"),
-        "refreshed Deezer API token",
-    )?);
-    session.license_token = Zeroizing::new(required_string(
-        user_data.pointer("/USER/OPTIONS/license_token"),
-        "refreshed Deezer media license",
-    )?);
-    let options = user_data.pointer("/USER/OPTIONS").unwrap_or(&Value::Null);
-    session.can_stream_hq =
-        flexible_bool(options.get("web_hq")) || flexible_bool(options.get("mobile_hq"));
-    session.can_stream_lossless =
-        flexible_bool(options.get("web_lossless")) || flexible_bool(options.get("mobile_lossless"));
-    Ok(())
-}
-
-fn fetch_album(
-    session: &mut AuthenticatedSession,
-    album_id: &str,
-    quality_candidates: &[DownloadQuality],
-) -> Result<AlbumMetadata> {
-    let url = format!("https://api.deezer.com/album/{album_id}");
-    let response = crate::http::get(&url)
-        .timeout(Duration::from_secs(45))
-        .set("Accept", "application/json")
-        .call()
-        .map_err(|error| network_error(error, "Deezer album metadata"))?;
-    let public_album = response
-        .into_json::<Value>()
-        .context("Deezer returned unreadable album metadata")?;
-    if public_album
-        .get("error")
-        .is_some_and(|value| !value.is_null())
-    {
-        bail!("Deezer could not load the selected album.");
-    }
-    let gateway_album = gateway_call(session, "album.getData", json!({ "ALB_ID": album_id }))?;
-    let gateway_tracks = gateway_call(
-        session,
-        "song.getListByAlbum",
-        json!({ "ALB_ID": album_id, "nb": -1 }),
-    )?;
-    parse_album_metadata(
-        album_id,
-        &public_album,
-        &gateway_album,
-        &gateway_tracks,
-        quality_candidates,
-    )
-}
-
-fn parse_album_metadata(
-    requested_id: &str,
-    public_album: &Value,
-    gateway_album: &Value,
-    gateway_tracks: &Value,
-    quality_candidates: &[DownloadQuality],
-) -> Result<AlbumMetadata> {
-    quality_candidates
-        .first()
-        .context("No Deezer download quality is available for this account")?;
-    let id = required_string(public_album.get("id"), "album ID")?;
-    if id != requested_id {
-        bail!("Deezer returned metadata for a different album.");
-    }
-    let title = required_trimmed(public_album.get("title"), "album title")?;
-    let artist = required_trimmed(public_album.pointer("/artist/name"), "album artist")?;
-    let mut album_artists = public_album
-        .pointer("/contributors")
-        .and_then(Value::as_array)
-        .map(|contributors| {
-            contributors
-                .iter()
-                .filter(|contributor| {
-                    contributor
-                        .get("role")
-                        .and_then(Value::as_str)
-                        .is_none_or(|role| role.eq_ignore_ascii_case("main"))
-                })
-                .filter_map(|contributor| string_value(contributor.get("name")))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    album_artists.dedup();
-    if album_artists.is_empty() {
-        album_artists.push(artist.clone());
-    }
-    let release_date = first_nonempty([
-        string_value(gateway_album.get("ORIGINAL_RELEASE_DATE")),
-        string_value(gateway_album.get("PHYSICAL_RELEASE_DATE")),
-        string_value(public_album.get("release_date")),
-    ]);
-    let year = release_date.as_deref().and_then(parse_year);
-    let label = first_nonempty([
-        string_value(public_album.get("label")),
-        string_value(gateway_album.get("LABEL_NAME")),
-    ]);
-    let upc = first_nonempty([
-        string_value(public_album.get("upc")),
-        string_value(gateway_album.get("UPC")),
-    ]);
-    let mut genres = public_album
-        .pointer("/genres/data")
-        .and_then(Value::as_array)
-        .map(|values| string_list_from_objects(Some(values), "name"))
-        .unwrap_or_default();
-    genres.sort();
-    genres.dedup();
-    let album_copyright = string_value(gateway_album.get("COPYRIGHT"));
-    let cover_url = first_nonempty([
-        string_value(public_album.get("cover_xl")),
-        string_value(public_album.get("cover_big")),
-    ]);
-
-    let gw_values = gateway_tracks
-        .get("data")
-        .and_then(Value::as_array)
-        .context("Deezer returned no downloadable tracks for this album")?;
-    if gw_values.is_empty() || gw_values.len() > MAX_ALBUM_TRACKS {
-        bail!("The selected album has an unsupported number of tracks.");
-    }
-    let public_by_id = public_album
-        .pointer("/tracks/data")
-        .and_then(Value::as_array)
-        .map(|values| {
-            values
-                .iter()
-                .filter_map(|track| scalar_string(track.get("id")).map(|id| (id, track)))
-                .collect::<HashMap<_, _>>()
-        })
-        .unwrap_or_default();
-
-    let mut tracks = Vec::with_capacity(gw_values.len());
-    for (index, gateway_track) in gw_values.iter().enumerate() {
-        let track_id = required_string(gateway_track.get("SNG_ID"), "track ID")?;
-        let public_track = public_by_id.get(&track_id).copied().unwrap_or(&Value::Null);
-        let version = string_value(gateway_track.get("VERSION")).unwrap_or_default();
-        let mut track_title = first_nonempty([
-            string_value(gateway_track.get("SNG_TITLE")),
-            string_value(public_track.get("title")),
-        ])
-        .with_context(|| format!("Deezer omitted the title for track {track_id}"))?;
-        if !version.is_empty() && !track_title.contains(&version) {
-            track_title = format!("{} {}", track_title.trim(), version.trim());
-        }
-        let mut artists = string_list_from_gateway_artists(gateway_track.get("ARTISTS"));
-        if artists.is_empty() {
-            if let Some(name) = string_value(public_track.pointer("/artist/name")) {
-                artists.push(name);
-            }
-        }
-        if artists.is_empty() {
-            artists.push(artist.clone());
-        }
-        let track_number = scalar_u32(gateway_track.get("TRACK_NUMBER"))
-            .unwrap_or_else(|| u32::try_from(index + 1).unwrap_or(1))
-            .max(1);
-        let disc_number = scalar_u32(gateway_track.get("DISK_NUMBER"))
-            .unwrap_or(1)
-            .max(1);
-        let track_token = required_string(gateway_track.get("TRACK_TOKEN"), "track token")?;
-        let track_token_expires_at = scalar_u64(gateway_track.get("TRACK_TOKEN_EXPIRE"));
-        let fallback_id = gateway_fallback_id(gateway_track, &track_id);
-        let download_quality = select_download_quality(gateway_track, quality_candidates);
-        let Some(download_quality) = download_quality else {
-            let message = unavailable_track_message(&track_title, quality_candidates);
-            bail!(message);
-        };
-        let (composers, involved_people) = contributor_tags(gateway_track.get("SNG_CONTRIBUTORS"));
-        tracks.push(TrackMetadata {
-            media_id: track_id.clone(),
-            id: track_id,
-            title: track_title,
-            artists,
-            track_number,
-            disc_number,
-            duration_seconds: scalar_u32(gateway_track.get("DURATION"))
-                .or_else(|| scalar_u32(public_track.get("duration")))
-                .unwrap_or(0),
-            isrc: string_value(gateway_track.get("ISRC")),
-            explicit: flexible_bool(gateway_track.get("EXPLICIT_LYRICS"))
-                || flexible_bool(public_track.get("explicit_lyrics")),
-            copyright: string_value(gateway_track.get("COPYRIGHT"))
-                .or_else(|| album_copyright.clone()),
-            composers,
-            involved_people,
-            track_token: Zeroizing::new(track_token),
-            track_token_expires_at,
-            fallback_id,
-            download_quality,
-        });
-    }
-    tracks.sort_by_key(|track| (track.disc_number, track.track_number));
-    let disc_total = scalar_u32(gateway_album.get("NUMBER_DISK"))
-        .unwrap_or_else(|| {
-            tracks
-                .iter()
-                .map(|track| track.disc_number)
-                .max()
-                .unwrap_or(1)
-        })
-        .max(1);
-
-    Ok(AlbumMetadata {
-        id,
-        title,
-        artist,
-        album_artists,
-        release_date,
-        year,
-        label,
-        genres,
-        upc,
-        copyright: album_copyright,
-        cover_url,
-        disc_total,
-        tracks,
-    })
-}
-
-fn select_download_quality(
-    gateway_track: &Value,
-    quality_candidates: &[DownloadQuality],
-) -> Option<DownloadQuality> {
-    quality_candidates
-        .iter()
-        .copied()
-        .find(|quality| scalar_u64(gateway_track.get(quality.filesize_field())).unwrap_or(0) > 0)
-}
-
-fn gateway_fallback_id(gateway_track: &Value, current_id: &str) -> Option<String> {
-    string_value(gateway_track.pointer("/FALLBACK/SNG_ID")).filter(|fallback_id| {
-        fallback_id != current_id
-            && fallback_id
-                .chars()
-                .all(|character| character.is_ascii_digit())
-    })
-}
-
-fn accepted_quality_names(quality_candidates: &[DownloadQuality]) -> String {
-    quality_candidates
-        .iter()
-        .map(|quality| quality.display_name())
-        .collect::<Vec<_>>()
-        .join(", then ")
-}
-
-fn unavailable_track_message(track_title: &str, quality_candidates: &[DownloadQuality]) -> String {
-    let checked_qualities = accepted_quality_names(quality_candidates);
-    if quality_candidates.len() > 1 {
-        format!(
-            "{track_title} has no full Deezer audio file at any accepted quality. Quality fallback checked {checked_qualities}. The album was not downloaded because every track must be available."
-        )
-    } else {
-        format!(
-            "{track_title} has no full Deezer audio file at the accepted quality: {checked_qualities}. The album was not downloaded because every track must be available."
-        )
-    }
-}
-
-fn update_track_media_source(
-    track: &mut TrackMetadata,
-    gateway_track: &Value,
-    quality_candidates: &[DownloadQuality],
-) -> Result<()> {
-    let media_id = required_string(gateway_track.get("SNG_ID"), "fallback track ID")?;
-    if !media_id.chars().all(|character| character.is_ascii_digit()) {
-        bail!("Deezer returned an invalid fallback track ID.");
-    }
-    let track_token = required_string(gateway_track.get("TRACK_TOKEN"), "refreshed track token")?;
-    let download_quality = select_download_quality(gateway_track, quality_candidates)
-        .with_context(|| {
-            format!(
-                "{} has no playable source at the accepted qualities: {}.",
-                track.title,
-                accepted_quality_names(quality_candidates)
-            )
-        })?;
-    track.media_id = media_id.clone();
-    track.track_token = Zeroizing::new(track_token);
-    track.track_token_expires_at = scalar_u64(gateway_track.get("TRACK_TOKEN_EXPIRE"));
-    track.fallback_id = gateway_fallback_id(gateway_track, &media_id);
-    track.download_quality = download_quality;
-    Ok(())
-}
-
-fn refresh_track_media_source_at(
-    session: &mut AuthenticatedSession,
-    track: &mut TrackMetadata,
-    source_id: &str,
-    quality_candidates: &[DownloadQuality],
-    gateway_endpoint: &str,
-) -> Result<()> {
-    let gateway_track = gateway_call_at(
-        session,
-        gateway_endpoint,
-        "song.getData",
-        json!({ "SNG_ID": source_id }),
-    )
-    .with_context(|| format!("Could not refresh the media source for {}", track.title))?;
-    update_track_media_source(track, &gateway_track, quality_candidates)
-}
-
-fn track_token_is_expired(track: &TrackMetadata, now_unix: u64) -> bool {
-    track
-        .track_token_expires_at
-        .is_some_and(|expires_at| expires_at <= now_unix.saturating_add(30))
-}
-
-fn request_media_url_from_endpoint(
-    session: &AuthenticatedSession,
-    track: &TrackMetadata,
-    quality: DownloadQuality,
-    media_endpoint: &str,
-) -> Result<Option<String>> {
-    let response = session
-        .agent
-        .post(media_endpoint)
-        .set("Accept", "application/json")
-        .set("Content-Type", "application/json")
-        .set("User-Agent", DEEMIX_USER_AGENT)
-        .send_json(json!({
-            "license_token": session.license_token.as_str(),
-            "media": [{
-                "type": "FULL",
-                "formats": [{ "cipher": "BF_CBC_STRIPE", "format": quality.deezer_format() }]
-            }],
-            "track_tokens": [track.track_token.as_str()]
-        }))
-        .map_err(|error| network_error(error, "Deezer media authorization"))?;
-    let payload = response
-        .into_json::<Value>()
-        .context("Deezer returned an unreadable media authorization response")?;
-    if has_api_error(payload.pointer("/data/0/errors")) {
-        return Ok(None);
-    }
-    let Some(media_url) = string_value(payload.pointer("/data/0/media/0/sources/0/url")) else {
-        return Ok(None);
-    };
-    validate_deezer_cdn_url(&media_url, false)?;
-    Ok(Some(media_url))
-}
-
-fn authorize_track_media(
-    session: &mut AuthenticatedSession,
-    track: &mut TrackMetadata,
-    quality_candidates: &[DownloadQuality],
-) -> Result<String> {
-    authorize_track_media_at(
-        session,
-        track,
-        quality_candidates,
-        DEEZER_GATEWAY_URL,
-        DEEZER_MEDIA_URL,
-        Utc::now().timestamp().max(0) as u64,
-    )
-}
-
-fn authorize_track_media_at(
-    session: &mut AuthenticatedSession,
-    track: &mut TrackMetadata,
-    quality_candidates: &[DownloadQuality],
-    gateway_endpoint: &str,
-    media_endpoint: &str,
-    now_unix: u64,
-) -> Result<String> {
-    let mut refreshed_current_source = false;
-    if track_token_is_expired(track, now_unix) {
-        let source_id = track.media_id.clone();
-        refresh_track_media_source_at(
-            session,
-            track,
-            &source_id,
-            quality_candidates,
-            gateway_endpoint,
-        )?;
-        refreshed_current_source = true;
-    }
-
-    let mut visited_sources = HashSet::from([track.media_id.clone()]);
-    let mut fallback_count = 0usize;
-    loop {
-        if let Some(media_url) =
-            request_media_url_from_endpoint(session, track, track.download_quality, media_endpoint)?
-        {
-            return Ok(media_url);
-        }
-
-        if let Some(fallback_id) = track.fallback_id.clone().filter(|fallback_id| {
-            fallback_count < MAX_MEDIA_FALLBACKS && visited_sources.insert(fallback_id.clone())
-        }) {
-            fallback_count += 1;
-            refresh_track_media_source_at(
-                session,
-                track,
-                &fallback_id,
-                quality_candidates,
-                gateway_endpoint,
-            )?;
-            refreshed_current_source = true;
-            continue;
-        }
-
-        if !refreshed_current_source {
-            let source_id = track.media_id.clone();
-            refresh_track_media_source_at(
-                session,
-                track,
-                &source_id,
-                quality_candidates,
-                gateway_endpoint,
-            )?;
-            refreshed_current_source = true;
-            continue;
-        }
-
-        bail!(
-            "Deezer could not provide a playable source for {} at the accepted qualities: {}. The current track token and Deezer fallback were both checked.",
-            track.title,
-            accepted_quality_names(quality_candidates)
-        );
-    }
-}
-
-fn download_and_decrypt_track(url: &str, track_id: &str, path: &Path) -> Result<()> {
-    validate_deezer_cdn_url(url, false)?;
-    let response = download_agent()
-        .get(url)
-        .set("User-Agent", DEEMIX_USER_AGENT)
-        .call()
-        .map_err(|error| network_error(error, "Deezer audio download"))?;
-    let expected = response
-        .header("Content-Length")
-        .and_then(|value| value.parse::<u64>().ok());
-    let mut reader = response.into_reader();
-    let mut file = File::create(path).context("Could not create the staged audio file")?;
-    let written = decrypt_stream(&mut reader, &mut file, track_id)?;
-    file.flush()
-        .context("Could not flush the staged audio file")?;
-    if written < 1024 {
-        bail!("Deezer returned an empty or incomplete audio file.");
-    }
-    if expected.is_some_and(|length| {
-        written > length || length.saturating_sub(written) > STREAM_CHUNK_SIZE as u64
-    }) {
-        bail!("Deezer returned an incomplete audio stream.");
-    }
-    Ok(())
-}
-
-fn decrypt_stream(reader: &mut dyn Read, writer: &mut dyn Write, track_id: &str) -> Result<u64> {
-    let key = blowfish_key(track_id);
-    let mut chunk_index = 0usize;
-    let mut written = 0u64;
-    let mut is_start = true;
-    loop {
-        let mut buffer = [0u8; STREAM_CHUNK_SIZE];
-        let mut filled = 0usize;
-        while filled < buffer.len() {
-            let count = reader
-                .read(&mut buffer[filled..])
-                .context("Could not read the encrypted Deezer stream")?;
-            if count == 0 {
-                break;
-            }
-            filled += count;
-        }
-        if filled == 0 {
-            break;
-        }
-        if chunk_index % 3 == 0 && filled == STREAM_CHUNK_SIZE {
-            decrypt_chunk(&mut buffer, &key)?;
-        }
-        let start = if is_start && buffer[0] == 0 && (filled < 8 || &buffer[4..8] != b"ftyp") {
-            buffer[..filled]
-                .iter()
-                .position(|byte| *byte != 0)
-                .unwrap_or(filled)
-        } else {
-            0
-        };
-        is_start = false;
-        writer
-            .write_all(&buffer[start..filled])
-            .context("Could not write the decrypted Deezer stream")?;
-        written += (filled - start) as u64;
-        chunk_index += 1;
-        if filled < STREAM_CHUNK_SIZE {
-            break;
-        }
-    }
-    Ok(written)
-}
-
-fn blowfish_key(track_id: &str) -> [u8; 16] {
-    let digest = Md5::digest(track_id.as_bytes());
-    let hex_digest = hex::encode(digest);
-    let secret = b"g4el58wc0zvf9na1";
-    let bytes = hex_digest.as_bytes();
-    let mut key = [0u8; 16];
-    for index in 0..16 {
-        key[index] = bytes[index] ^ bytes[index + 16] ^ secret[index];
-    }
-    key
-}
-
-fn decrypt_chunk(chunk: &mut [u8], key: &[u8; 16]) -> Result<()> {
-    let iv = [0u8, 1, 2, 3, 4, 5, 6, 7];
-    cbc::Decryptor::<Blowfish>::new_from_slices(key, &iv)
-        .map_err(|_| anyhow!("Could not initialize Deezer stream decryption"))?
-        .decrypt_padded_mut::<NoPadding>(chunk)
-        .map_err(|_| anyhow!("Could not decrypt the Deezer audio stream"))?;
-    Ok(())
+        .context("Could not resolve the configured Tidal download folder")
 }
 
 fn download_artwork(url: &str) -> Result<Artwork> {
-    validate_deezer_cdn_url(url, true)?;
+    let parsed = Url::parse(url)?;
+    if parsed.scheme() != "https" || parsed.host_str() != Some("resources.tidal.com") {
+        bail!("Unexpected Tidal artwork URL");
+    }
     let response = download_agent()
         .get(url)
         .set("Accept", "image/jpeg,image/png")
         .set("User-Agent", DEEMIX_USER_AGENT)
         .call()
-        .map_err(|error| network_error(error, "Deezer album artwork"))?;
+        .map_err(|error| network_error(error, "Tidal album artwork"))?;
     let mut bytes = Vec::new();
     response
         .into_reader()
         .take(MAX_ARTWORK_BYTES + 1)
         .read_to_end(&mut bytes)
-        .context("Could not read the Deezer album artwork")?;
+        .context("Could not read the Tidal album artwork")?;
     if bytes.len() as u64 > MAX_ARTWORK_BYTES {
-        bail!("The Deezer album artwork exceeded the safe size limit.");
+        bail!("The Tidal album artwork exceeded the safe size limit.");
     }
     let (mime_type, extension) = if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
         ("image/jpeg", "jpg")
     } else if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
         ("image/png", "png")
     } else {
-        bail!("Deezer returned album artwork in an unsupported format.");
+        bail!("Tidal returned album artwork in an unsupported format.");
     };
     Ok(Artwork {
         bytes,
@@ -1579,7 +859,7 @@ fn write_mp3_tags(
     });
     tag.add_frame(ExtendedText {
         description: "SOURCE".to_string(),
-        value: "Deezer".to_string(),
+        value: "Tidal".to_string(),
     });
     tag.add_frame(ExtendedText {
         description: "SOURCEID".to_string(),
@@ -1659,7 +939,7 @@ fn write_flac_tags(
         "ITUNESADVISORY",
         vec![if track.explicit { "1" } else { "0" }.to_string()],
     );
-    tag.set_vorbis("SOURCE", vec!["Deezer".to_string()]);
+    tag.set_vorbis("SOURCE", vec!["Tidal".to_string()]);
     tag.set_vorbis("SOURCEID", vec![track.id.clone()]);
     if let Some(artwork) = artwork {
         tag.add_picture(
@@ -1785,41 +1065,6 @@ fn safe_windows_segment(value: &str) -> String {
     normalized
 }
 
-fn validate_deezer_cdn_url(value: &str, artwork: bool) -> Result<()> {
-    let parsed = Url::parse(value).context("Deezer returned an invalid CDN URL")?;
-    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
-        bail!("Deezer returned an unsafe CDN URL.");
-    }
-    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
-    if !(host == "dzcdn.net" || host.ends_with(".dzcdn.net")) {
-        bail!("Deezer returned an unexpected CDN host.");
-    }
-    if artwork && !parsed.path().to_ascii_lowercase().contains("/images/") {
-        bail!("Deezer returned an unexpected artwork URL.");
-    }
-    Ok(())
-}
-
-fn authenticated_api_agent(arl: &str) -> Result<ureq::Agent> {
-    let deezer_url = Url::parse("https://www.deezer.com/")
-        .context("Could not initialize the authenticated Deezer session")?;
-    let arl_cookie = Cookie::build(("arl", arl.to_string()))
-        .domain(".deezer.com")
-        .path("/")
-        .secure(true)
-        .http_only(true)
-        .build();
-    let mut cookie_store = CookieStore::default();
-    cookie_store
-        .insert_raw(&arl_cookie, &deezer_url)
-        .context("Could not initialize the authenticated Deezer cookie jar")?;
-    Ok(ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(45))
-        .redirects(0)
-        .cookie_store(cookie_store)
-        .build())
-}
-
 fn download_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(20))
@@ -1832,229 +1077,17 @@ fn download_agent() -> ureq::Agent {
 fn network_error(error: ureq::Error, operation: &str) -> anyhow::Error {
     match error {
         ureq::Error::Status(status, _) => anyhow!("{operation} failed ({status})."),
-        ureq::Error::Transport(_) => anyhow!("Could not reach Deezer for {operation}."),
+        ureq::Error::Transport(_) => anyhow!("Could not reach Tidal for {operation}."),
     }
-}
-
-fn has_api_error(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Array(values)) => !values.is_empty(),
-        Some(Value::Object(values)) => !values.is_empty(),
-        Some(Value::String(value)) => !value.trim().is_empty(),
-        Some(_) => true,
-    }
-}
-
-fn gateway_requires_token_refresh(value: Option<&Value>) -> bool {
-    let Some(value) = value else {
-        return false;
-    };
-    let normalized = serde_json::to_string(value)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    normalized.contains("invalid api token")
-        || normalized.contains("invalid csrf token")
-        || normalized.contains("valid_token_required")
-}
-
-fn gateway_is_rate_limited(value: Option<&Value>) -> bool {
-    let Some(value) = value else {
-        return false;
-    };
-    let normalized = serde_json::to_string(value)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    normalized.contains("rate limit")
-        || normalized.contains("too many request")
-        || normalized.contains("quota")
-}
-
-fn gateway_failure_message(method: &str, error: Option<&Value>, refreshed_token: bool) -> String {
-    if gateway_requires_token_refresh(error) {
-        return if refreshed_token {
-            "Deezer rejected the refreshed authenticated session. Reconnect the ARL in Settings > Providers and try again."
-                .to_string()
-        } else {
-            "Deezer rejected the authenticated session. Reconnect the ARL in Settings > Providers and try again."
-                .to_string()
-        };
-    }
-    if gateway_is_rate_limited(error) {
-        return "Deezer temporarily rate-limited the album metadata request. Try again in a moment."
-            .to_string();
-    }
-    match method {
-        "deezer.getUserData" => {
-            "Deezer could not validate the stored ARL session. Reconnect it in Settings > Providers."
-                .to_string()
-        }
-        "album.getData" => {
-            "Deezer could not load authenticated album details for this release.".to_string()
-        }
-        "song.getListByAlbum" => {
-            "Deezer could not load the authenticated track list for this release.".to_string()
-        }
-        _ => "Deezer rejected the authenticated metadata request.".to_string(),
-    }
-}
-
-fn scalar_string(value: Option<&Value>) -> Option<String> {
-    match value? {
-        Value::String(value) => Some(value.clone()),
-        Value::Number(value) => Some(value.to_string()),
-        _ => None,
-    }
-}
-
-fn string_value(value: Option<&Value>) -> Option<String> {
-    scalar_string(value)
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty() && value != "0")
-}
-
-fn required_string(value: Option<&Value>, field: &str) -> Result<String> {
-    string_value(value).with_context(|| format!("Deezer omitted the {field}"))
-}
-
-fn required_trimmed(value: Option<&Value>, field: &str) -> Result<String> {
-    required_string(value, field).map(|value| value.chars().take(500).collect())
-}
-
-fn scalar_u64(value: Option<&Value>) -> Option<u64> {
-    match value? {
-        Value::Number(value) => value.as_u64(),
-        Value::String(value) => value.parse().ok(),
-        _ => None,
-    }
-}
-
-fn scalar_u32(value: Option<&Value>) -> Option<u32> {
-    scalar_u64(value).and_then(|value| u32::try_from(value).ok())
-}
-
-fn flexible_bool(value: Option<&Value>) -> bool {
-    match value {
-        Some(Value::Bool(value)) => *value,
-        Some(Value::Number(value)) => value.as_i64().is_some_and(|value| value != 0),
-        Some(Value::String(value)) => matches!(value.as_str(), "1" | "true" | "TRUE"),
-        _ => false,
-    }
-}
-
-fn parse_year(value: &str) -> Option<i32> {
-    let year = value.get(0..4)?.parse::<i32>().ok()?;
-    (1000..=3000).contains(&year).then_some(year)
-}
-
-fn first_nonempty<const N: usize>(values: [Option<String>; N]) -> Option<String> {
-    values.into_iter().flatten().find(|value| !value.is_empty())
-}
-
-fn string_list_from_objects(values: Option<&Vec<Value>>, field: &str) -> Vec<String> {
-    let mut result = Vec::new();
-    for value in values.into_iter().flatten() {
-        if let Some(text) = string_value(value.get(field)) {
-            if !result.iter().any(|existing| existing == &text) {
-                result.push(text);
-            }
-        }
-    }
-    result
-}
-
-fn string_list_from_gateway_artists(value: Option<&Value>) -> Vec<String> {
-    value
-        .and_then(Value::as_array)
-        .map(|values| string_list_from_objects(Some(values), "ART_NAME"))
-        .unwrap_or_default()
-}
-
-fn contributor_tags(value: Option<&Value>) -> (Vec<String>, Vec<(String, String)>) {
-    let Some(contributors) = value.and_then(Value::as_object) else {
-        return (Vec::new(), Vec::new());
-    };
-    let mut composers = Vec::new();
-    let mut involved = Vec::new();
-    for (role, names) in contributors {
-        let normalized_role = role.trim().to_ascii_lowercase();
-        let names = names
-            .as_array()
-            .map(|values| {
-                values
-                    .iter()
-                    .filter_map(|value| value.as_str())
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        if normalized_role == "composer" {
-            for name in &names {
-                if !composers.contains(name) {
-                    composers.push(name.clone());
-                }
-            }
-        }
-        if matches!(
-            normalized_role.as_str(),
-            "author" | "engineer" | "mixer" | "producer" | "writer"
-        ) {
-            for name in names {
-                involved.push((normalized_role.clone(), name));
-            }
-        }
-    }
-    (composers, involved)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cbc::cipher::{BlockEncryptMut, KeyIvInit};
-    use std::io::Cursor;
-    use std::net::TcpListener;
-    use std::thread;
-
-    fn read_complete_http_request(stream: &mut std::net::TcpStream) -> Vec<u8> {
-        let mut request = Vec::new();
-        let mut buffer = [0u8; 4096];
-        loop {
-            let count = stream.read(&mut buffer).expect("read mock request");
-            if count == 0 {
-                break;
-            }
-            request.extend_from_slice(&buffer[..count]);
-            let Some(header_end) = request
-                .windows(4)
-                .position(|window| window == b"\r\n\r\n")
-                .map(|position| position + 4)
-            else {
-                continue;
-            };
-            let headers = String::from_utf8_lossy(&request[..header_end]);
-            let content_length = headers
-                .lines()
-                .find_map(|line| {
-                    line.split_once(':').and_then(|(name, value)| {
-                        name.eq_ignore_ascii_case("content-length")
-                            .then(|| value.trim().parse::<usize>().ok())
-                            .flatten()
-                    })
-                })
-                .unwrap_or(0);
-            if request.len() >= header_end + content_length {
-                break;
-            }
-        }
-        request
-    }
-
     #[test]
     fn validates_ids_and_rejects_staging_path_characters() {
         let mut valid = DeemixAlbumDownloadRequest {
-            album_id: " 240766 ".to_string(),
+            album_id: " t-240766 ".to_string(),
             request_id: "request-123_abc".to_string(),
             wish_list_item_id: Some(12),
             musicbrainz_release_group_id: Some("f3cd5c58-4f20-3c84-8d7f-cf12e6ba4ec8".to_string()),
@@ -2064,9 +1097,11 @@ mod tests {
             allow_duplicate: false,
         };
         validate_request(&mut valid).expect("valid request");
-        assert_eq!(valid.album_id, "240766");
+        assert_eq!(valid.album_id, "t-240766");
+        valid.album_id = "240766".into();
+        assert!(validate_request(&mut valid).is_err());
         let mut invalid = DeemixAlbumDownloadRequest {
-            album_id: "240766".to_string(),
+            album_id: "t-240766".to_string(),
             request_id: "../escape".to_string(),
             wish_list_item_id: None,
             musicbrainz_release_group_id: None,
@@ -2076,135 +1111,6 @@ mod tests {
             allow_duplicate: false,
         };
         assert!(validate_request(&mut invalid).is_err());
-    }
-
-    #[test]
-    fn authenticated_agent_seeds_the_arl_cookie() {
-        let arl = "ab".repeat(48);
-        let agent = authenticated_api_agent(&arl).expect("authenticated agent");
-        let url = Url::parse(DEEZER_GATEWAY_URL).expect("gateway URL");
-        let cookies = agent.cookie_store();
-        let stored_arl = cookies
-            .get_request_values(&url)
-            .find_map(|(name, value)| (name == "arl").then_some(value));
-        assert_eq!(stored_arl, Some(arl.as_str()));
-    }
-
-    #[test]
-    fn shared_cookie_session_refreshes_an_invalid_csrf_token_once() {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock Deezer gateway");
-        let endpoint = format!(
-            "http://{}/gw-light.php",
-            listener.local_addr().expect("address")
-        );
-        let server = thread::spawn(move || {
-            let mut observed_requests = Vec::new();
-            for request_index in 0..3 {
-                let (mut stream, _) = listener.accept().expect("accept mock request");
-                let request = read_complete_http_request(&mut stream);
-                let request = String::from_utf8_lossy(&request);
-                let request_line = request.lines().next().unwrap_or_default().to_string();
-                let cookie_header = request
-                    .lines()
-                    .find(|line| line.to_ascii_lowercase().starts_with("cookie:"))
-                    .unwrap_or_default()
-                    .to_string();
-
-                let (body, set_cookie) = match request_index {
-                    0 => (
-                        r#"{"error":{"VALID_TOKEN_REQUIRED":"Invalid CSRF token"}}"#,
-                        "Set-Cookie: sid=session-123; Path=/; HttpOnly\r\n",
-                    ),
-                    1 => (
-                        r#"{"error":[],"results":{"checkForm":"fresh-token","USER":{"USER_ID":"123","OPTIONS":{"license_token":"fresh-license","web_hq":true}}}}"#,
-                        "",
-                    ),
-                    _ => (r#"{"error":[],"results":{"ALB_ID":"42"}}"#, ""),
-                };
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{}\r\n{}",
-                    body.len(),
-                    set_cookie,
-                    body
-                );
-                stream
-                    .write_all(response.as_bytes())
-                    .expect("write mock response");
-                observed_requests.push((request_line, cookie_header));
-            }
-            observed_requests
-        });
-
-        let endpoint_url = Url::parse(&endpoint).expect("mock endpoint URL");
-        let mut cookie_store = CookieStore::default();
-        cookie_store
-            .insert_raw(
-                &Cookie::build(("arl", "test-arl")).path("/").build(),
-                &endpoint_url,
-            )
-            .expect("seed mock ARL");
-        let mut session = AuthenticatedSession {
-            agent: ureq::AgentBuilder::new()
-                .timeout(Duration::from_secs(5))
-                .redirects(0)
-                .cookie_store(cookie_store)
-                .build(),
-            api_token: Zeroizing::new("stale-token".to_string()),
-            license_token: Zeroizing::new("stale-license".to_string()),
-            can_stream_hq: false,
-            can_stream_lossless: false,
-        };
-        let result = gateway_call_at(
-            &mut session,
-            &endpoint,
-            "album.getData",
-            json!({ "ALB_ID": "42" }),
-        )
-        .expect("retry authenticated metadata request");
-        assert_eq!(result.get("ALB_ID"), Some(&json!("42")));
-        assert_eq!(session.api_token.as_str(), "fresh-token");
-        assert_eq!(session.license_token.as_str(), "fresh-license");
-        assert!(session.can_stream_hq);
-        let observed_requests = server.join().expect("mock server");
-        assert_eq!(observed_requests.len(), 3);
-        assert!(observed_requests
-            .iter()
-            .all(|(_, cookie)| cookie.contains("arl=test-arl")));
-        assert!(observed_requests[0].0.contains("method=album.getData"));
-        assert!(observed_requests[0].0.contains("api_token=stale-token"));
-        assert!(observed_requests[1].0.contains("method=deezer.getUserData"));
-        assert!(observed_requests[1].0.contains("api_token=null"));
-        assert!(observed_requests[1].1.contains("sid=session-123"));
-        assert!(observed_requests[2].0.contains("method=album.getData"));
-        assert!(observed_requests[2].0.contains("api_token=fresh-token"));
-        assert!(observed_requests[2].1.contains("sid=session-123"));
-    }
-
-    #[test]
-    fn gateway_errors_are_classified_without_echoing_provider_payloads() {
-        let error = json!({ "VALID_TOKEN_REQUIRED": "Invalid CSRF token" });
-        assert!(gateway_requires_token_refresh(Some(&error)));
-        let message = gateway_failure_message("album.getData", Some(&error), true);
-        assert!(message.contains("refreshed authenticated session"));
-        assert!(!message.contains("VALID_TOKEN_REQUIRED"));
-        assert!(!message.contains("Invalid CSRF token"));
-
-        let rate_limit = json!({ "GATEWAY_ERROR": "Too many requests" });
-        assert!(gateway_is_rate_limited(Some(&rate_limit)));
-        assert!(
-            gateway_failure_message("album.getData", Some(&rate_limit), false)
-                .contains("temporarily rate-limited")
-        );
-    }
-
-    #[test]
-    #[ignore = "requires a configured Windows Credential Manager ARL and makes live Deezer metadata requests"]
-    fn live_authenticated_album_metadata_session() {
-        let mut session = authenticate().expect("authenticate the configured Deezer ARL");
-        let album = fetch_album(&mut session, "240766", &[DownloadQuality::Mp3_320])
-            .expect("load authenticated album metadata");
-        assert_eq!(album.id, "240766");
-        assert!(!album.tracks.is_empty());
     }
 
     #[test]
@@ -2257,7 +1163,7 @@ mod tests {
         crate::db::configure(&conn).expect("configure database");
         crate::db::migrate(&conn).expect("migrate database");
         let input = DeemixAlbumDownloadPreflightRequest {
-            album_id: "240766".to_string(),
+            album_id: "t-240766".to_string(),
             wish_list_item_id: Some(7),
             musicbrainz_release_group_id: Some("f3cd5c58-4f20-3c84-8d7f-cf12e6ba4ec8".to_string()),
             artist: "Helmet".to_string(),
@@ -2343,258 +1249,6 @@ mod tests {
         .expect("look up other release group");
         assert!(other.is_none());
         fs::remove_dir_all(&root).expect("remove artist receipt root");
-    }
-
-    #[test]
-    fn parses_download_and_tag_metadata() {
-        let public = json!({
-            "id": 240766,
-            "title": "Meantime",
-            "artist": { "name": "Helmet" },
-            "contributors": [{ "name": "Helmet", "role": "Main" }],
-            "release_date": "1992-01-01",
-            "label": "Interscope",
-            "upc": "606949216221",
-            "cover_xl": "https://cdn-images.dzcdn.net/images/cover/hash/1000x1000.jpg",
-            "genres": { "data": [{ "name": "Alternative" }, { "name": "Metal" }] },
-            "tracks": { "data": [{
-                "id": 2445707,
-                "title": "In The Meantime",
-                "duration": 188,
-                "explicit_lyrics": false,
-                "artist": { "name": "Helmet" }
-            }] }
-        });
-        let gateway_album = json!({
-            "NUMBER_DISK": 1,
-            "COPYRIGHT": "1992 Interscope",
-            "ORIGINAL_RELEASE_DATE": "1992-06-23"
-        });
-        let gateway_tracks = json!({ "data": [{
-            "SNG_ID": 2445707,
-            "SNG_TITLE": "In The Meantime",
-            "TRACK_NUMBER": 1,
-            "DISK_NUMBER": 1,
-            "DURATION": 188,
-            "ISRC": "USIR19200541",
-            "TRACK_TOKEN": "token",
-            "TRACK_TOKEN_EXPIRE": 4102444800u64,
-            "FILESIZE_MP3_320": 123456,
-            "FALLBACK": { "SNG_ID": 2445708 },
-            "ARTISTS": [{ "ART_NAME": "Helmet" }],
-            "SNG_CONTRIBUTORS": {
-                "composer": ["Page Hamilton"],
-                "producer": ["Steve Albini"]
-            }
-        }] });
-        let album = parse_album_metadata(
-            "240766",
-            &public,
-            &gateway_album,
-            &gateway_tracks,
-            &[DownloadQuality::Mp3_320],
-        )
-        .expect("album metadata");
-        assert_eq!(album.year, Some(1992));
-        assert_eq!(album.release_date.as_deref(), Some("1992-06-23"));
-        assert_eq!(album.label.as_deref(), Some("Interscope"));
-        assert_eq!(album.genres, vec!["Alternative", "Metal"]);
-        assert_eq!(album.tracks[0].isrc.as_deref(), Some("USIR19200541"));
-        assert_eq!(album.tracks[0].media_id, "2445707");
-        assert_eq!(album.tracks[0].track_token_expires_at, Some(4_102_444_800));
-        assert_eq!(album.tracks[0].fallback_id.as_deref(), Some("2445708"));
-        assert_eq!(album.tracks[0].download_quality, DownloadQuality::Mp3_320);
-        assert_eq!(album.tracks[0].composers, vec!["Page Hamilton"]);
-        assert_eq!(
-            album.tracks[0].involved_people,
-            vec![("producer".to_string(), "Steve Albini".to_string())]
-        );
-
-        let mut public_without_cover = public.clone();
-        public_without_cover
-            .as_object_mut()
-            .expect("public album object")
-            .remove("cover_xl");
-        let album_without_cover = parse_album_metadata(
-            "240766",
-            &public_without_cover,
-            &gateway_album,
-            &gateway_tracks,
-            &[DownloadQuality::Mp3_320],
-        )
-        .expect("album metadata without optional artwork");
-        assert!(album_without_cover.cover_url.is_none());
-    }
-
-    #[test]
-    fn quality_fallback_uses_the_best_available_lower_format() {
-        assert_eq!(
-            DownloadQuality::Flac.fallback_candidates(true),
-            vec![
-                DownloadQuality::Flac,
-                DownloadQuality::Mp3_320,
-                DownloadQuality::Mp3_128
-            ]
-        );
-        assert_eq!(
-            DownloadQuality::Mp3_320.fallback_candidates(true),
-            vec![DownloadQuality::Mp3_320, DownloadQuality::Mp3_128]
-        );
-        assert_eq!(
-            DownloadQuality::Flac.fallback_candidates(false),
-            vec![DownloadQuality::Flac]
-        );
-
-        let gateway_track = json!({
-            "FILESIZE_FLAC": 0,
-            "FILESIZE_MP3_320": 0,
-            "FILESIZE_MP3_128": 12345
-        });
-        assert_eq!(
-            select_download_quality(
-                &gateway_track,
-                &DownloadQuality::Flac.fallback_candidates(true)
-            ),
-            Some(DownloadQuality::Mp3_128)
-        );
-        assert_eq!(
-            select_download_quality(
-                &gateway_track,
-                &DownloadQuality::Flac.fallback_candidates(false)
-            ),
-            None
-        );
-        assert_eq!(
-            unavailable_track_message(
-                "Flyin' Shoes",
-                &[DownloadQuality::Mp3_320, DownloadQuality::Mp3_128]
-            ),
-            "Flyin' Shoes has no full Deezer audio file at any accepted quality. Quality fallback checked MP3 320 kbps, then MP3 128 kbps. The album was not downloaded because every track must be available."
-        );
-        assert_eq!(
-            unavailable_track_message("Flyin' Shoes", &[DownloadQuality::Mp3_320]),
-            "Flyin' Shoes has no full Deezer audio file at the accepted quality: MP3 320 kbps. The album was not downloaded because every track must be available."
-        );
-    }
-
-    #[test]
-    fn media_authorization_follows_the_deezer_track_fallback() {
-        let media_listener = TcpListener::bind("127.0.0.1:0").expect("bind mock media endpoint");
-        let media_endpoint = format!(
-            "http://{}",
-            media_listener.local_addr().expect("media endpoint address")
-        );
-        let media_server = thread::spawn(move || {
-            let bodies = [
-                r#"{"data":[{"errors":[{"code":2002}]}]}"#,
-                r#"{"data":[{"media":[{"sources":[{"url":"https://e-cdns-proxy-a.dzcdn.net/mobile/1/fallback"}]}]}]}"#,
-            ];
-            for body in bodies {
-                let (mut stream, _) = media_listener.accept().expect("accept media request");
-                let _ = read_complete_http_request(&mut stream);
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                stream
-                    .write_all(response.as_bytes())
-                    .expect("write media response");
-            }
-        });
-
-        let gateway_listener = TcpListener::bind("127.0.0.1:0").expect("bind mock track gateway");
-        let gateway_endpoint = format!(
-            "http://{}",
-            gateway_listener
-                .local_addr()
-                .expect("track gateway address")
-        );
-        let gateway_server = thread::spawn(move || {
-            let (mut stream, _) = gateway_listener
-                .accept()
-                .expect("accept fallback metadata request");
-            let _ = read_complete_http_request(&mut stream);
-            let body = r#"{"error":[],"results":{"SNG_ID":2445708,"TRACK_TOKEN":"fallback-token","TRACK_TOKEN_EXPIRE":4102444800,"FILESIZE_MP3_320":654321}}"#;
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            stream
-                .write_all(response.as_bytes())
-                .expect("write fallback metadata response");
-        });
-
-        let mut session = AuthenticatedSession {
-            agent: ureq::AgentBuilder::new()
-                .timeout(Duration::from_secs(5))
-                .redirects(0)
-                .build(),
-            api_token: Zeroizing::new("api-token".to_string()),
-            license_token: Zeroizing::new("license-token".to_string()),
-            can_stream_hq: true,
-            can_stream_lossless: false,
-        };
-        let mut track = fixture_track(DownloadQuality::Mp3_320);
-        track.fallback_id = Some("2445708".to_string());
-
-        let media_url = authorize_track_media_at(
-            &mut session,
-            &mut track,
-            &[DownloadQuality::Mp3_320],
-            &gateway_endpoint,
-            &media_endpoint,
-            1_800_000_000,
-        )
-        .expect("authorize fallback media");
-
-        assert_eq!(
-            media_url,
-            "https://e-cdns-proxy-a.dzcdn.net/mobile/1/fallback"
-        );
-        assert_eq!(track.id, "2445707");
-        assert_eq!(track.media_id, "2445708");
-        assert_eq!(track.track_token.as_str(), "fallback-token");
-        assert_eq!(track.download_quality, DownloadQuality::Mp3_320);
-        media_server.join().expect("mock media server");
-        gateway_server.join().expect("mock gateway server");
-    }
-
-    #[test]
-    fn expiring_track_tokens_are_refreshed_before_authorization() {
-        let mut track = fixture_track(DownloadQuality::Mp3_320);
-        track.track_token_expires_at = Some(1_000);
-        assert!(track_token_is_expired(&track, 971));
-        assert!(!track_token_is_expired(&track, 969));
-        assert!(!track_token_is_expired(
-            &fixture_track(DownloadQuality::Mp3_320),
-            u64::MAX
-        ));
-    }
-
-    #[test]
-    fn decrypts_every_third_deezer_stream_chunk() {
-        let track_id = "2445707";
-        let key = blowfish_key(track_id);
-        let iv = [0u8, 1, 2, 3, 4, 5, 6, 7];
-        let plaintext = (0..(STREAM_CHUNK_SIZE * 4 + 73))
-            .map(|index| ((index % 250) + 1) as u8)
-            .collect::<Vec<_>>();
-        let mut encrypted = plaintext.clone();
-        for chunk_index in [0usize, 3usize] {
-            let start = chunk_index * STREAM_CHUNK_SIZE;
-            let end = start + STREAM_CHUNK_SIZE;
-            cbc::Encryptor::<Blowfish>::new_from_slices(&key, &iv)
-                .expect("cipher")
-                .encrypt_padded_mut::<NoPadding>(&mut encrypted[start..end], STREAM_CHUNK_SIZE)
-                .expect("encrypt");
-        }
-        let mut reader = Cursor::new(encrypted);
-        let mut decrypted = Vec::new();
-        let written = decrypt_stream(&mut reader, &mut decrypted, track_id).expect("decrypt");
-        assert_eq!(written as usize, plaintext.len());
-        assert_eq!(decrypted, plaintext);
     }
 
     #[test]
@@ -2698,7 +1352,7 @@ mod tests {
     fn fixture_track(download_quality: DownloadQuality) -> TrackMetadata {
         TrackMetadata {
             id: "2445707".to_string(),
-            media_id: "2445707".to_string(),
+
             title: "In The Meantime".to_string(),
             artists: vec!["Helmet".to_string()],
             track_number: 1,
@@ -2709,16 +1363,14 @@ mod tests {
             copyright: Some("1992 Interscope".to_string()),
             composers: vec!["Page Hamilton".to_string()],
             involved_people: vec![("producer".to_string(), "Steve Albini".to_string())],
-            track_token: Zeroizing::new("token".to_string()),
-            track_token_expires_at: None,
-            fallback_id: None,
+
             download_quality,
         }
     }
 
     fn fixture_album() -> AlbumMetadata {
         AlbumMetadata {
-            id: "240766".to_string(),
+            id: "t-240766".to_string(),
             title: "Meantime".to_string(),
             artist: "Helmet".to_string(),
             album_artists: vec!["Helmet".to_string()],
@@ -2735,4 +1387,47 @@ mod tests {
             tracks: Vec::new(),
         }
     }
+}
+#[cfg(test)]
+#[test]
+#[ignore = "Requires Tidal sign-in and downloads one track to temporary storage."]
+fn tidal_live_track() {
+    let results = crate::deemix::search("Tim Atack The Mother of All Cons", 10).unwrap();
+    let card = results["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| {
+            a["title"]
+                .as_str()
+                .unwrap_or_default()
+                .to_lowercase()
+                .starts_with("the mother of all cons")
+                && a["artist"]["name"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("Tim Atack")
+        })
+        .expect("album match");
+    let (mut worker, _) = crate::deemix::Worker::connect().unwrap();
+    let album: AlbumMetadata = serde_json::from_value(
+        worker
+            .call(serde_json::json!({"op":"album","id":card["id"]}))
+            .unwrap(),
+    )
+    .unwrap();
+    println!("Matched {} tracks", album.tracks.len());
+    let track = &album.tracks[0];
+    let dir = std::env::temp_dir().join(format!("tidal-test-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("track.flac.part");
+    let result =
+        worker.call(serde_json::json!({"op":"track","id":track.id,"path":path,"quality":"flac"}));
+    if result.is_ok() {
+        let art = download_artwork(album.cover_url.as_ref().unwrap()).unwrap();
+        write_audio_tags(&path, &album, track, Some(&art)).unwrap();
+        assert!(fs::read(&path).unwrap().starts_with(b"fLaC"));
+    }
+    fs::remove_dir_all(dir).unwrap();
+    result.unwrap();
 }

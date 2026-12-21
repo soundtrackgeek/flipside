@@ -85,7 +85,7 @@ const USENET_CANDIDATES = 4;
 
 export type StepId = "deemix" | "usenet" | "soulseek";
 
-const STEP_LABEL: Record<StepId, string> = { deemix: "Deezer", usenet: "Usenet", soulseek: "Soulseek" };
+const STEP_LABEL: Record<StepId, string> = { deemix: "Tidal", usenet: "Usenet", soulseek: "Soulseek" };
 export type StepState = "pending" | "running" | "done" | "skipped" | "failed";
 
 export interface AutoDeps {
@@ -115,7 +115,7 @@ export async function resolveDiscovery(album: DiscoveryAlbum): Promise<AlbumCard
   return (await commands.catalogResolveAlbum(album.artist, album.title)) ?? discoveryCard(album);
 }
 
-/** The album's Deezer id: null when Deezer doesn't have it, undefined when Deezer can't be searched. */
+/** The album's Tidal id: null when Tidal doesn't have it, undefined when Tidal can't be searched. */
 export async function findDeezerId(album: AlbumCard): Promise<string | null | undefined> {
   try {
     return await commands.catalogDeezerAlbumId(album.artist, album.title);
@@ -125,7 +125,7 @@ export async function findDeezerId(album: AlbumCard): Promise<string | null | un
 }
 
 /**
- * Tries each provider in order and stops at the first one that delivers: Deezer, then Usenet, then Soulseek.
+ * Tries each provider in order and stops at the first one that delivers: Tidal, then Usenet, then Soulseek.
  * With `only`, every other provider is skipped. `onStep` reports progress for each provider.
  */
 export async function autoGet(
@@ -140,32 +140,31 @@ export async function autoGet(
     return true;
   };
 
-  // 1. Deezer
+  // 1. Tidal
   if (!excluded("deemix")) try {
-    onStep("deemix", "running", "Checking your Deezer account...");
+    onStep("deemix", "running", "Checking your Tidal account...");
     const cred = await commands.getDeemixCredentialStatus();
-    // The card's id is Apple Music's; Deezer needs its own id. Deezer closes its public API in
-    // January 2027: the lookup then fails and Auto-get moves on to Usenet.
+    // The card's id is Apple Music's; Tidal needs its own id.
     const deezerId = !cred.configured ? null : album.deezerId ?? await findDeezerId(album);
     if (!cred.configured) {
-      onStep("deemix", "skipped", "No Deezer ARL set");
+      onStep("deemix", "skipped", "Sign in to Tidal in Settings");
     } else if (deezerId === undefined) {
-      onStep("deemix", "skipped", "Deezer search is unavailable");
+      onStep("deemix", "skipped", "Tidal search is unavailable");
     } else if (!deezerId) {
-      onStep("deemix", "skipped", "Not available on Deezer");
+      onStep("deemix", "skipped", "Not available on Tidal");
     } else {
       album = { ...album, deezerId };
       const pre = await commands.preflightDeemixAlbumDownload({ albumId: deezerId, artist: album.artist, album: album.title, year: album.year });
       if (pre.alreadyDownloaded) {
-        onStep("deemix", "done", "Already in your Deezer folder");
-        return { via: "owned", message: "You already have this album, so nothing to do. Use the Deezer tab to download another copy." };
+        onStep("deemix", "done", "Already in your Tidal folder");
+        return { via: "owned", message: "You already have this album, so nothing to do. Use the Tidal tab to download another copy." };
       }
-      onStep("deemix", "running", "Downloading from Deezer...");
+      onStep("deemix", "running", "Downloading from Tidal...");
       if (await deps.startDeemix(album)) {
         onStep("deemix", "done", "Downloaded and tagged");
-        return { via: "deemix", message: "Got it from Deezer." };
+        return { via: "deemix", message: "Got it from Tidal." };
       }
-      onStep("deemix", "failed", "Deezer download failed");
+      onStep("deemix", "failed", "Tidal download failed");
     }
   } catch (e) {
     onStep("deemix", "failed", errorMessage(e));

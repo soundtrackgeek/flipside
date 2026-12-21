@@ -1,4 +1,4 @@
-// On-page badge. Collapsed it is a small pill; click it for the Deezer / Usenet / Soulseek breakdown,
+// On-page badge. Collapsed it is a small pill; click it for the Tidal / Usenet / Soulseek breakdown,
 // an editable artist + album, a source switch (Auto / Usenet / Soulseek) and a button that sends the album to Flipside.
 (function () {
   if (window.top !== window) return;
@@ -40,13 +40,13 @@
   `;
 
   const MARK = { found: ["✓", "ok"], online: ["✓", "ok"], "needs-login": ["!", "warn"], missing: ["✗", "no"], unavailable: ["–", "no"], error: ["!", "err"] };
-  const PROVIDERS = [["deezer", "Deezer"], ["usenet", "Usenet"], ["soulseek", "Soulseek"]];
-  // Where "Get it" may download from. Auto is Flipside's usual order: Deezer, then Usenet, then Soulseek.
+  const PROVIDERS = [["deezer", "Tidal"], ["usenet", "Usenet"], ["soulseek", "Soulseek"]];
+  // Where "Get it" may download from. Auto is Flipside's usual order: Tidal, then Usenet, then Soulseek.
   const SOURCES = [["auto", "Auto"], ["usenet", "Usenet only"], ["soulseek", "Soulseek only"]];
   const SOURCE_NOTE = {
-    auto: "Tries Deezer, then Usenet, then Soulseek. Soulseek is searched when you press Get it (about 20 seconds).",
-    usenet: "Skips Deezer and Soulseek and queues the best Usenet release.",
-    soulseek: "Skips Deezer and Usenet. Soulseek is searched when you press Get it (about 20 seconds).",
+    auto: "Tries Tidal, then Usenet, then Soulseek. Soulseek is searched when you press Get it (about 20 seconds).",
+    usenet: "Skips Tidal and Soulseek and queues the best Usenet release.",
+    soulseek: "Skips Tidal and Usenet. Soulseek is searched when you press Get it (about 20 seconds).",
   };
 
   async function savedSource() {

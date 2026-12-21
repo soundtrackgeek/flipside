@@ -81,7 +81,7 @@ function DownloadAllButton({ batchKey, albums }: { batchKey: string; albums: Dis
     );
   }
   return (
-    <button className="btn small" title="Auto-get every studio album: Deezer, then Usenet, then Soulseek" onClick={() => setConfirming(true)}>
+    <button className="btn small" title="Auto-get every studio album: Tidal, then Usenet, then Soulseek" onClick={() => setConfirming(true)}>
       <Wand2 size={14} /> Download all
     </button>
   );
@@ -110,7 +110,7 @@ function BatchLine({ batch }: { batch: Batch }) {
   }
 
   const parts = [
-    count("deemix") ? `${count("deemix")} from Deezer` : "",
+    count("deemix") ? `${count("deemix")} from Tidal` : "",
     count("usenet") ? `${count("usenet")} queued on Usenet` : "",
     count("soulseek") ? `${count("soulseek")} queued on Soulseek` : "",
     count("owned") ? `${count("owned")} already downloaded` : "",

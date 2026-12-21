@@ -123,7 +123,6 @@ function DeemixPanel({ settings, save }: { settings: AppSettings; save: (s: AppS
   const { toast } = useApp();
   const [draft, setDraft] = useState(settings);
   const [status, setStatus] = useState<DeemixCredentialStatus | null>(null);
-  const [arl, setArl] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => setDraft(settings), [settings]);
   useEffect(() => { void commands.getDeemixCredentialStatus().then(setStatus).catch(() => undefined); }, []);
@@ -131,27 +130,26 @@ function DeemixPanel({ settings, save }: { settings: AppSettings; save: (s: AppS
   async function saveArl() {
     setBusy(true);
     try {
-      const test = await commands.saveDeemixArl(arl);
-      setArl("");
+      const test = await commands.saveDeemixArl("");
       setStatus(await commands.getDeemixCredentialStatus());
-      toast("success", `Deezer connected as ${test.accountName}`);
+      toast("success", `Tidal connected as ${test.accountName}`);
     } catch (e) { toast("error", errorMessage(e)); } finally { setBusy(false); }
   }
   async function test() {
     setBusy(true);
     try {
       const t = await commands.testDeemixConnection();
-      toast("success", `${t.accountName} (${t.country ?? "?"}) — ${t.canStreamLossless ? "lossless" : t.canStreamHq ? "HQ" : "standard"} streaming`);
+      toast("success", t.message);
     } catch (e) { toast("error", errorMessage(e)); } finally { setBusy(false); }
   }
 
   return (
-    <Panel icon={<Zap size={18} />} title="Deezer (Deemix)" desc="Your Deezer ARL cookie lets Flipside download straight from your account.">
+    <Panel icon={<Zap size={18} />} title="Tidal" desc="Sign in through your browser. MP3 files are converted from lossless FLAC with FFmpeg.">
       <div className="form">
-        <Field label="ARL" wide hint={status?.configured ? <span className="chip good"><Check size={11} /> stored securely</span> : <span className="chip warn">not set</span>}>
+        <Field label="Account" wide hint={status?.configured ? <span className="chip good"><Check size={11} /> stored securely</span> : <span className="chip warn">not set</span>}>
           <div className="row">
-            <input type="password" placeholder={status?.configured ? "•••••••• (enter a new one to replace)" : "Paste your ARL"} value={arl} onChange={(e) => setArl(e.target.value)} spellCheck={false} />
-            <button className="btn" disabled={!arl || busy} onClick={() => void saveArl()}>Save</button>
+            <button className="btn" disabled={busy} onClick={() => void saveArl()}>{busy ? "Connecting…" : "Sign in to Tidal"}</button>
+            <button className="btn ghost" disabled={!status?.configured || busy} onClick={() => { setBusy(true); void commands.deleteDeemixArl().then(setStatus).catch(e => toast("error", errorMessage(e))).finally(() => setBusy(false)); }}>Sign out</button>
             <button className="btn ghost" disabled={!status?.configured || busy} onClick={() => void test()}>Test</button>
           </div>
         </Field>
@@ -169,15 +167,7 @@ function DeemixPanel({ settings, save }: { settings: AppSettings; save: (s: AppS
             <option value="artist_album_year_folders">Artist / Album (Year)</option>
           </select>
         </Field>
-        <Field label="If the quality isn't available">
-          <label className="switch" style={{ height: 38 }}>
-            <input type="checkbox" checked={draft.deemixDownloadFallback} onChange={(e) => setDraft({ ...draft, deemixDownloadFallback: e.target.checked })} />
-            Fall back to a lower quality
-          </label>
-        </Field>
-      </div>
-      <div className="form-actions">
-        <button className="btn primary" onClick={() => void save(draft).then(() => toast("success", "Saved"))}>Save Deezer settings</button>
+        <button className="btn primary" onClick={() => void save(draft).then(() => toast("success", "Saved"))}>Save Tidal settings</button>
       </div>
     </Panel>
   );

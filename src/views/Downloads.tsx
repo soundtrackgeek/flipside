@@ -22,7 +22,7 @@ function DeemixRow({ job }: { job: DeemixJob }) {
     <div className="dl-row">
       <Thumb src={job.cover} />
       <div style={{ minWidth: 0 }}>
-        <div className="t"><span className="prov deemix">Deezer</span>{job.artist} — {job.title}</div>
+        <div className="t"><span className="prov deemix">Tidal</span>{job.artist} — {job.title}</div>
         <div className="m">{job.message}</div>
         {job.status === "running" ? (
           <div className={`progress${pct == null ? " indeterminate" : ""}`}><i style={pct != null ? { width: `${pct}%` } : undefined} /></div>
@@ -148,13 +148,13 @@ export default function Downloads() {
   return (
     <>
       <h1 className="page-title">Downloads</h1>
-      <p className="page-sub">Everything you've grabbed this session, across Deezer, Usenet and Soulseek.</p>
+      <p className="page-sub">Everything you've grabbed this session, across Tidal, Usenet and Soulseek.</p>
       {nothing ? (
         <Empty icon={<Download size={38} />}>Nothing downloading. Open an album and hit “Get this album”.</Empty>
       ) : null}
 
       {deemixJobs.length > 0 ? (
-        <Section title="Deezer">
+        <Section title="Tidal">
           <div style={{ marginBottom: 10 }}><button className="btn small ghost" onClick={clearDeemixJobs}><Trash2 size={13} /> Clear finished</button></div>
           {deemixJobs.map((j) => <DeemixRow key={j.requestId} job={j} />)}
         </Section>

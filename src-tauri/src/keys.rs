@@ -101,9 +101,6 @@ pub fn seed_from_env() {
             }
         }
     }
-    if let Some(arl) = vars.get("DEEMIX_ARL") {
-        let _ = crate::deemix::seed_arl_if_missing(arl);
-    }
     if let Some(key) = vars.get("PROWLARR_API") {
         let _ = crate::usenet::seed_prowlarr_key_if_missing(key);
     }

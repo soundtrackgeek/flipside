@@ -101,7 +101,7 @@ export function DiscTile({
         <button className="get" title="Get this album" aria-label={`Get ${album.title}`} onClick={(e) => { e.stopPropagation(); onOpen(album); }}>
           {busy ? <Loader2 size={18} className="spin" /> : <Download size={18} />}
         </button>
-        <button className="get auto" title="Auto-get: Deezer, then Usenet, then Soulseek" aria-label={`Auto-get ${album.title}`} onClick={(e) => { e.stopPropagation(); onOpen(album, true); }}>
+        <button className="get auto" title="Auto-get: Tidal, then Usenet, then Soulseek" aria-label={`Auto-get ${album.title}`} onClick={(e) => { e.stopPropagation(); onOpen(album, true); }}>
           <Wand2 size={18} />
         </button>
       </div>

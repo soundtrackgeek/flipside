@@ -1,4 +1,4 @@
-// A tiny concurrency limiter so a page full of lookups cannot hammer Deezer, Discogs or MusicBrainz.
+// A tiny concurrency limiter so a page full of lookups cannot hammer Tidal, Discogs or MusicBrainz.
 let active = 0;
 const waiting: Array<() => void> = [];
 const MAX_ACTIVE = 3;

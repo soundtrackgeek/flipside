@@ -55,7 +55,7 @@ impl AppSettings {
     fn normalized(mut self, app: &AppHandle) -> Self {
         self.deemix_download_path = self.deemix_download_path.trim().to_owned();
         if self.deemix_download_path.is_empty() {
-            self.deemix_download_path = downloads_dir(app).join("_Deemix").to_string_lossy().into_owned();
+            self.deemix_download_path = downloads_dir(app).join("_Tidal").to_string_lossy().into_owned();
         }
         if !matches!(self.deemix_download_quality.as_str(), "mp3_128" | "mp3_320" | "flac") {
             self.deemix_download_quality = "mp3_320".to_owned();

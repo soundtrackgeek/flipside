@@ -25,7 +25,7 @@ export const commands = {
 	kind: string,
 	trackCount: number | null,
 	explicit: boolean,
-	/**  The Deezer album id, when already known. The Deezer download step looks it up otherwise. */
+	/**  The Tidal album ID, when known. The field name is retained for compatibility. */
 	deezerId: string | null,
 } | null>("catalog_resolve_album", { artist, title }),
 	catalogCover: (rgid: string, artist: string, title: string) => __TAURI_INVOKE<string | null>("catalog_cover", { rgid, artist, title }),
@@ -38,8 +38,8 @@ export const commands = {
 	fans: number | null,
 } | null>("catalog_resolve_artist", { name }),
 	/**
-	 *  The Deezer album id for an artist and title, for the Deezer download step. Errors once
-	 *  Deezer closes its public API (January 2027); callers then skip Deezer.
+	 *  Look up a Tidal album by artist and title for downloading.
+	 *  Auto-get continues with the other providers if the lookup fails.
 	 */
 	catalogDeezerAlbumId: (artist: string, title: string) => __TAURI_INVOKE<string | null>("catalog_deezer_album_id", { artist, title }),
 	discoveryQuery: (query: DiscoveryQuery) => __TAURI_INVOKE<DiscoveryPage>("discovery_query", { query }),
@@ -142,7 +142,7 @@ export type AlbumCard = {
 	kind: string,
 	trackCount: number | null,
 	explicit: boolean,
-	/**  The Deezer album id, when already known. The Deezer download step looks it up otherwise. */
+	/**  The Tidal album ID, when known. The field name is retained for compatibility. */
 	deezerId: string | null,
 };
 

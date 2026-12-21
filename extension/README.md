@@ -16,8 +16,8 @@ AllMusic and YouTube.
 - The page scraper (`sites.js`, `content.js`) finds the artist and album and shows a small Flipside pill.
 - All traffic goes through the service worker (`background.js`) to `http://127.0.0.1:47615` (Flipside's local
   bridge). Flipside only accepts requests that carry the token and an extension `Origin`.
-- `/check` reports Deezer (match + saved login), Usenet (best Prowlarr match) and whether Soulseek is online.
-  `/get` makes Flipside open its Auto-get drawer for the album: Deezer, then Usenet, then Soulseek.
+- `/check` reports Tidal (match + saved login), Usenet (best Prowlarr match) and whether Soulseek is online.
+  `/get` makes Flipside open its Auto-get drawer for the album: Tidal, then Usenet, then Soulseek.
 - The panel's **Auto / Usenet only / Soulseek only** switch picks where **Get it** may download from; it is sent
   to `/get` as `source` and remembered for the next page. With a single source the other providers are skipped,
   and **Get albums automatically** only fires when that source looks usable (a confident Usenet match, or

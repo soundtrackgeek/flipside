@@ -5,8 +5,7 @@
 //! enrich artist and album pages when their keys are configured. Responses are normalised
 //! into small typed structs and cached in memory so navigation feels instant.
 //!
-//! Deezer's public API used to do all of this. It closes in January 2027; the only Deezer
-//! call left is finding an album's Deezer id for the Deezer download step (`deezer.rs`).
+//! Tidal album matching is separate from store browsing.
 
 use anyhow::{anyhow, Context, Result};
 use serde::Serialize;
@@ -95,7 +94,7 @@ pub struct AlbumCard {
     pub kind: String,
     pub track_count: Option<u32>,
     pub explicit: bool,
-    /// The Deezer album id, when already known. The Deezer download step looks it up otherwise.
+    /// The Tidal album ID, when known. The field name is retained for compatibility.
     pub deezer_id: Option<String>,
 }
 
