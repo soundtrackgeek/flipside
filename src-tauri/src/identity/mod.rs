@@ -32,4 +32,4 @@ pub(crate) use display::{
 };
 pub(crate) use loose::{credit_keys, loose_artist_key, loose_key, strip_chart_country_suffix};
 pub(crate) use strict::strict_key;
-pub(crate) use title::edition_title_key;
+pub(crate) use title::{edition_title_key, media_title_key};

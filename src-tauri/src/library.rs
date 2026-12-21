@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 use tauri::{AppHandle, Manager};
 
-use crate::identity::{credit_keys, edition_title_key, loose_artist_key};
+use crate::identity::{credit_keys, edition_title_key, loose_artist_key, media_title_key};
 
 #[derive(Clone, Debug, Default)]
 pub struct Paths {
@@ -62,10 +62,11 @@ pub struct Library {
 
 impl Library {
     pub fn owns(&self, artist: &str, title: &str) -> bool {
-        let title_key = edition_title_key(title);
+        let titles = title_keys(title);
         let mut keys = credit_keys(artist);
         keys.push(loose_artist_key(artist));
-        keys.iter().any(|key| self.owned_albums.contains(&(key.clone(), title_key.clone())))
+        keys.iter()
+            .any(|key| titles.iter().any(|title| self.owned_albums.contains(&(key.clone(), title.clone()))))
     }
 
     pub fn owns_artist(&self, artist_key: &str) -> bool {
@@ -299,14 +300,16 @@ pub fn load(paths: &Paths) -> Result<Library> {
         for (artist, album, genre) in rows.flatten() {
             let (Some(artist), Some(album)) = (artist, album) else { continue };
             out.owned_album_count += 1;
-            let title_key = edition_title_key(&album);
+            let titles = title_keys(&album);
             let primary = loose_artist_key(&artist);
             let mut keys = credit_keys(&artist);
             if !keys.contains(&primary) {
                 keys.push(primary.clone());
             }
             for key in keys {
-                out.owned_albums.insert((key, title_key.clone()));
+                for title in &titles {
+                    out.owned_albums.insert((key.clone(), title.clone()));
+                }
             }
             let entry = out.artists.entry(primary.clone()).or_insert_with(|| OwnedArtist {
                 name: artist.clone(),
@@ -445,12 +448,24 @@ pub fn local_albums(mbid: &str, studio_only: bool) -> Vec<(String, String, Optio
 
 
 fn add_owned(out: &mut Library, artist: &str, album: &str) {
-    let title_key = edition_title_key(album);
+    let titles = title_keys(album);
     let mut keys = credit_keys(artist);
     keys.push(loose_artist_key(artist));
     for key in keys {
-        out.owned_albums.insert((key, title_key.clone()));
+        for title in &titles {
+            out.owned_albums.insert((key.clone(), title.clone()));
+        }
     }
+}
+
+/// An album's title keys for owned checks: the edition-free key, plus the key without soundtrack,
+/// score and cast-recording descriptors when that differs. The store (Apple Music) titles a
+/// soundtrack "Dune: Part Two (Original Motion Picture Soundtrack)"; libraries usually file it
+/// as "Dune: Part Two". Both sides are stored and checked, so either spelling matches the other.
+fn title_keys(title: &str) -> Vec<String> {
+    let edition = edition_title_key(title);
+    let media = media_title_key(title);
+    if media == edition { vec![edition] } else { vec![edition, media] }
 }
 
 /// A small summary for Settings.
@@ -500,6 +515,19 @@ mod tests {
     }
 
     #[test]
+    fn owned_soundtracks_match_the_store_titles() {
+        let mut library = Library::default();
+        add_owned(&mut library, "Hans Zimmer", "Dune: Part Two");
+        add_owned(&mut library, "Justice", "Grand Theft Auto VI: Original Score");
+        // Store titles carry descriptors the library leaves out, and the other way round.
+        assert!(library.owns("Hans Zimmer", "Dune: Part Two (Original Motion Picture Soundtrack)"));
+        assert!(library.owns("Justice", "Grand Theft Auto VI"));
+        assert!(library.owns("Justice", "Grand Theft Auto VI (Original Score)"));
+        // A different film is still a different album.
+        assert!(!library.owns("Hans Zimmer", "Dune: Part Three (Original Motion Picture Soundtrack)"));
+    }
+
+    #[test]
     fn owned_lookup_ignores_editions_and_the() {
         let mut library = Library::default();
         add_owned(&mut library, "The Beatles", "Abbey Road (Remastered)");
@@ -541,3 +569,4 @@ mod tests {
         assert!(lib.missing.iter().all(|m| !lib.owns(&lib.artists[&m.artist_key].name, &m.title)));
     }
 }
+
