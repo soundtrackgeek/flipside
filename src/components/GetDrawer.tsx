@@ -382,7 +382,7 @@ function AutoTab({ album, autoStart, only }: { album: AlbumCard; autoStart: bool
       <p className="page-sub" style={{ marginTop: 0 }}>
         {only
           ? `The browser extension asked for ${INITIAL_STEPS.find((s) => s.id === only)?.label} only, so the other providers are skipped.`
-          : "Flipside tries each provider in order and stops at the first one that delivers: Tidal, then Usenet, then Soulseek."}
+          : "Flipside tries Tidal, then Usenet releases, then Soulseek folders until a download completes. Follow progress or stop retries in Downloads."}
       </p>
       {steps.map((s) => (
         <div className="result" key={s.id} style={{ gridTemplateColumns: "28px 1fr", alignItems: "center", opacity: s.state === "pending" || s.state === "skipped" ? 0.75 : 1 }}>

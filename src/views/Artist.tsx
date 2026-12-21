@@ -111,8 +111,8 @@ function BatchLine({ batch }: { batch: Batch }) {
 
   const parts = [
     count("deemix") ? `${count("deemix")} from Tidal` : "",
-    count("usenet") ? `${count("usenet")} queued on Usenet` : "",
-    count("soulseek") ? `${count("soulseek")} queued on Soulseek` : "",
+    count("usenet") ? `${count("usenet")} from Usenet` : "",
+    count("soulseek") ? `${count("soulseek")} from Soulseek` : "",
     count("owned") ? `${count("owned")} already downloaded` : "",
     missed.length ? `${missed.length} not found (${missed.map((x) => x.title).join(", ")})` : "",
   ].filter(Boolean);

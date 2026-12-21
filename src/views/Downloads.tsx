@@ -1,4 +1,5 @@
-import { useMemo } from "react";
+import { activeRuns, subscribeRuns } from "../lib/autoGet";
+import { useMemo, useSyncExternalStore } from "react";
 import { FolderOpen, Pause, Play, RotateCcw, Trash2, X, Disc3, Download } from "lucide-react";
 import { commands } from "../bindings";
 import type { TransferSnapshot, UsenetTransfer } from "../bindings";
@@ -142,13 +143,23 @@ export default function Downloads() {
     return [...map.values()].reverse();
   }, [soulseek]);
 
-  const nothing = deemixJobs.length === 0 && usenet.transfers.length === 0 && releases.length === 0;
+  const runs = useSyncExternalStore(subscribeRuns, activeRuns);
+  const nothing = !runs.length && deemixJobs.length === 0 && usenet.transfers.length === 0 && releases.length === 0;
   const clear = (p: Promise<unknown>) => p.catch((e) => toast("error", errorMessage(e)));
 
   return (
     <>
       <h1 className="page-title">Downloads</h1>
       <p className="page-sub">Everything you've grabbed this session, across Tidal, Usenet and Soulseek.</p>
+      {runs.length > 0 && <Section title="Auto-get">
+        {runs.map(run => <div className="dl-row" key={run.key}>
+          <div className="ph"><Download size={22} /></div>
+          <div style={{ minWidth: 0 }}><div className="t">{run.title}</div>
+            <div className="m">{run.detail}</div></div>
+          <button className="btn small" disabled={run.stopped} onClick={run.stop}
+            title="Keep the current download and stop trying other sources">Stop retries</button>
+        </div>)}
+      </Section>}
       {nothing ? (
         <Empty icon={<Download size={38} />}>Nothing downloading. Open an album and hit “Get this album”.</Empty>
       ) : null}

@@ -2,6 +2,12 @@
 
 All notable changes to Flipside are documented here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.23.0] - 2026-12-21
+
+### Fixed
+
+- Auto-get waits for transfer completion. A failed Usenet transfer, including PAR2 and extraction failures, advances to the next ranked release. Failed Soulseek folders advance to another peer. Downloads shows the current attempt and a Stop retries button.
+
 ## [0.22.0] - 2026-12-21
 
 ### Fixed

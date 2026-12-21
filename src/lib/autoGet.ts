@@ -21,7 +21,7 @@ export interface Candidate {
 }
 
 /** Groups Soulseek search hits into one candidate per user folder, best first. */
-export function group(results: Iterable<SearchResult>): Candidate[] {
+export function group(results: Iterable<SearchResult>, limit = 30): Candidate[] {
   const map = new Map<string, Candidate>();
   for (const r of results) {
     const ext = r.extension.toLowerCase().replace(/^\./, "");
@@ -42,11 +42,11 @@ export function group(results: Iterable<SearchResult>): Candidate[] {
   return [...map.values()]
     .map((c) => ({ ...c, files: [...c.files].sort((a, b) => a.filename.localeCompare(b.filename, undefined, { numeric: true, sensitivity: "base" })) }))
     .sort((a, b) => Number(b.slotFree) - Number(a.slotFree) || b.files.length - a.files.length || b.speed - a.speed || a.queue - b.queue)
-    .slice(0, 30);
+    .slice(0, limit);
 }
 
-/** Searches Soulseek until it finishes (or times out) and returns the best-looking complete release. */
-async function pickSoulseek(album: AlbumCard): Promise<Candidate | null> {
+/** Searches Soulseek until it finishes (or times out) and returns ranked complete releases. */
+async function pickSoulseek(album: AlbumCard, stopped: () => boolean): Promise<Candidate[]> {
   const id = `flip-auto-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
   const found = new Map<string, SearchResult>();
   let finished = false;
@@ -58,16 +58,14 @@ async function pickSoulseek(album: AlbumCard): Promise<Candidate | null> {
   });
   const wanted = album.trackCount ?? 0;
   const good = () =>
-    group(found.values()).filter((c) =>
+    group(found.values(), Infinity).filter((c) =>
       wanted ? c.files.length >= Math.max(3, Math.round(wanted * 0.8)) && c.files.length <= wanted * 1.6 : c.files.length >= 3,
     );
   try {
     await commands.searchStart(id, `${album.artist} ${simplifyTitle(album.title)}`.trim());
     const started = Date.now();
-    while (!finished && Date.now() - started < 22_000) {
+    while (!stopped() && !finished && Date.now() - started < 22_000) {
       await new Promise((r) => setTimeout(r, 1000));
-      // Good enough to stop early: a complete copy with a free slot, after giving peers a few seconds to answer.
-      if (Date.now() - started > 8_000 && good().some((c) => c.slotFree)) break;
     }
   } finally {
     off();
@@ -75,7 +73,7 @@ async function pickSoulseek(album: AlbumCard): Promise<Candidate | null> {
     void commands.searchClose(id).catch(() => undefined);
   }
   const lossless = (c: Candidate) => (c.formats.has("FLAC") ? 1 : 0);
-  return good().sort((a, b) => Number(b.slotFree) - Number(a.slotFree) || lossless(b) - lossless(a) || b.speed - a.speed)[0] ?? null;
+  return good().sort((a, b) => Number(b.slotFree) - Number(a.slotFree) || lossless(b) - lossless(a) || b.speed - a.speed);
 }
 
 /* ---------------------------------------------------------------- Pipeline */
@@ -94,6 +92,7 @@ export interface AutoDeps {
   setSoulseek: (queue: TransferQueueSnapshot) => void;
   /** Read when the Soulseek step starts, so a long batch sees the current connection. */
   connection: () => ConnectionSnapshot | null;
+  stopped?: () => boolean;
 }
 
 export interface AutoOutcome {
@@ -124,16 +123,74 @@ export async function findDeezerId(album: AlbumCard): Promise<string | null | un
   }
 }
 
-/**
- * Tries each provider in order and stops at the first one that delivers: Tidal, then Usenet, then Soulseek.
- * With `only`, every other provider is skipped. `onStep` reports progress for each provider.
- */
+type Reporter = (id: StepId, state: StepState, detail: string) => void;
+type Run = { key: string; title: string; detail: string; stopped: boolean; stop: () => void };
+let runs: Run[] = [];
+const subscribers = new Set<() => void>();
+export const activeRuns = () => runs;
+export function subscribeRuns(fn: () => void) {
+  subscribers.add(fn);
+  return () => { subscribers.delete(fn); };
+}
+function publish(next: Run[]) {
+  runs = next;
+  subscribers.forEach(fn => fn());
+}
+
+const stoppedOutcome: AutoOutcome = { via: null, message: "Auto-get stopped. No further sources will be tried." };
+
+// A run belongs to the app, not to the drawer. Closing or reopening it must not
+// submit a second copy or lose the next candidate after a late transfer failure.
 export async function autoGet(
-  album: AlbumCard,
-  deps: AutoDeps,
-  onStep: (id: StepId, state: StepState, detail: string) => void = () => undefined,
-  only: StepId | null = null,
+  album: AlbumCard, deps: AutoDeps, report: Reporter = () => undefined, only: StepId | null = null,
 ): Promise<AutoOutcome> {
+  const key = JSON.stringify([album.artist.trim().toLowerCase(), album.title.trim().toLowerCase(), album.year]);
+  if (runs.some(r => r.key === key)) return { via: null, message: "Already running. Follow this album in Downloads." };
+  let cancelled = false;
+  const update = (patch: Partial<Run>) => publish(runs.map(r => r.key === key ? { ...r, ...patch } : r));
+  publish([...runs, { key, title: `${album.artist} — ${album.title}`, detail: "Starting…", stopped: false,
+    stop: () => { cancelled = true; update({ stopped: true }); } }]);
+  const stopped = () => cancelled || !!deps.stopped?.();
+  try {
+    const result = await runProviders(album, deps, (id, state, detail) => {
+      if (state === "running") update({ detail: `${STEP_LABEL[id]} · ${detail}` });
+      report(id, state, detail);
+    }, only, stopped);
+    return stopped() && !result.via ? stoppedOutcome : result;
+  } catch (error) {
+    return { via: null, message: errorMessage(error) };
+  } finally {
+    publish(runs.filter(r => r.key !== key));
+  }
+}
+
+type Result = "completed" | "failed" | "removed";
+const delay = () => new Promise<void>(resolve => setTimeout(resolve, 1500));
+
+// Only a terminal failure authorizes another transfer. A missing row may be
+// a manual cancellation or a cleared completion. Neither should be retried.
+async function watch<T>(initial: T, snapshot: () => Promise<T>, status: (queue: T) => Result | null,
+    stopped: () => boolean): Promise<Result> {
+  let queue = initial;
+  let failures = 0;
+  while (true) {
+    const result = status(queue);
+    if (result) return result;
+    if (stopped()) return "removed";
+    await delay();
+    try {
+      queue = await snapshot();
+      failures = 0;
+    } catch (error) {
+      // A snapshot error is not a transfer failure. Keep watching without
+      // starting a competing download on another source.
+      if (++failures >= 4) throw error;
+    }
+  }
+}
+
+async function runProviders(album: AlbumCard, deps: AutoDeps, onStep: Reporter,
+    only: StepId | null, stopped: () => boolean): Promise<AutoOutcome> {
   const excluded = (id: StepId) => {
     if (!only || only === id) return false;
     onStep(id, "skipped", `Skipped: ${STEP_LABEL[only]} only`);
@@ -160,6 +217,7 @@ export async function autoGet(
         return { via: "owned", message: "You already have this album, so nothing to do. Use the Tidal tab to download another copy." };
       }
       onStep("deemix", "running", "Downloading from Tidal...");
+      if (stopped()) return stoppedOutcome;
       const result = await deps.startDeemix(album);
       if (result.ok) {
         onStep("deemix", "done", result.message);
@@ -171,6 +229,7 @@ export async function autoGet(
     onStep("deemix", "failed", errorMessage(e));
   }
 
+  if (stopped()) return stoppedOutcome;
   // 2. Usenet
   if (!excluded("usenet")) try {
     onStep("usenet", "running", "Searching Usenet...");
@@ -178,66 +237,112 @@ export async function autoGet(
     // Preserve the same edition, year and format ranking shown in Edge.
     const confident = res.results
       .filter((r) => r.matchScore >= 60);
-    // Look inside each NZB before queueing it: fake releases ship a program instead of music.
-    let best: (typeof confident)[number] | undefined;
-    let rejected = 0;
+    const tried = new Set<string>();
+    let last = "";
     for (const candidate of confident.slice(0, USENET_CANDIDATES)) {
-      onStep("usenet", "running", `Checking "${candidate.title}"...`);
+      if (stopped()) return stoppedOutcome;
+      if (tried.has(candidate.guid)) continue;
+      tried.add(candidate.guid);
+      const label = `Attempt ${tried.size}: ${candidate.title}`;
+      onStep("usenet", "running", `Checking ${label}`);
+      let queue: UsenetTransferQueue;
       try {
         const check = await commands.usenetScreenRelease({ guid: candidate.guid, downloadUrl: candidate.downloadUrl });
-        if (check.ok) { best = candidate; break; }
-      } catch {
-        // An NZB the indexer won't hand over is no use either; try the next one.
-      }
-      rejected++;
-    }
-    if (!best) {
-      onStep(
-        "usenet", "skipped",
-        rejected ? `Skipped ${rejected} suspicious or unavailable ${rejected === 1 ? "release" : "releases"}`
-          : res.results.length ? "No confident match" : "No NZBs found",
-      );
-    } else {
-      deps.setUsenet(
-        await commands.usenetEnqueueDownload({
-          guid: best.guid, title: best.title, indexer: best.indexer, downloadUrl: best.downloadUrl, sizeBytes: best.sizeBytes,
+        if (!check.ok) { last = "NZB failed screening"; continue; }
+        if (stopped()) return stoppedOutcome;
+        queue = await commands.usenetEnqueueDownload({
+          guid: candidate.guid, title: candidate.title, indexer: candidate.indexer,
+          downloadUrl: candidate.downloadUrl, sizeBytes: candidate.sizeBytes,
           expectedArtist: album.artist, expectedAlbum: album.title, expectedYear: album.year, releaseGroupId: null,
-        }),
-      );
-      onStep("usenet", "done", `Queued "${best.title}" (${formatBytes(best.sizeBytes)})`);
-      return { via: "usenet", message: "Queued on Usenet. Watch it in Downloads." };
+        });
+      } catch (error) {
+        last = errorMessage(error);
+        if (/already queued/i.test(last)) return { via: null, message: last };
+        continue;
+      }
+      deps.setUsenet(queue);
+      const transfer = [...queue.transfers].reverse().find(t => t.guid === candidate.guid);
+      if (!transfer) return stoppedOutcome;
+      let previous = "";
+      const result = await watch(queue, commands.usenetTransfersSnapshot, q => {
+        const t = q.transfers.find(t => t.id === transfer.id);
+        if (!t) return "removed";
+        if (t.status === "failed") { last = t.error || t.message; return "failed"; }
+        if (t.status === "completed") return "completed";
+        const detail = `${label} · ${t.status} ${Math.round(t.progressPercent)}%`;
+        if (detail !== previous) onStep("usenet", "running", detail);
+        previous = detail;
+        return null;
+      }, stopped).catch(() => "unknown" as const);
+      if (result === "unknown") return { via: null, message: "Lost contact with Downloads. Check the transfer before retrying." };
+      if (result === "removed") return stoppedOutcome;
+      if (result === "completed") {
+        onStep("usenet", "done", `Downloaded ${candidate.title} (${formatBytes(candidate.sizeBytes)})`);
+        return { via: "usenet", message: "Downloaded on Usenet." };
+      }
     }
+    onStep("usenet", tried.size ? "failed" : "skipped", tried.size
+      ? `Tried ${tried.size} releases. ${last}` : "No confident match");
   } catch (e) {
     onStep("usenet", "failed", errorMessage(e));
   }
 
+  if (stopped()) return stoppedOutcome;
   // 3. Soulseek
   const connection = deps.connection();
-  if (excluded("soulseek")) {
-    // Another provider was chosen.
-  } else if (connection?.state !== "online") {
-    onStep("soulseek", "skipped", connection?.state === "unconfigured" ? "Soulseek is not set up" : `Soulseek is ${connection?.state ?? "offline"}`);
-  } else {
-    onStep("soulseek", "running", "Listening to the network (up to 20s)...");
-    try {
-      const c = await pickSoulseek(album);
-      if (!c) {
-        onStep("soulseek", "skipped", "No complete copy found");
-      } else {
-        deps.setSoulseek(
-          await commands.transferEnqueueRelease({
+  if (!excluded("soulseek")) {
+    if (connection?.state !== "online") {
+      onStep("soulseek", "skipped", `Soulseek is ${connection?.state ?? "offline"}`);
+    } else try {
+      onStep("soulseek", "running", "Listening for complete folders…");
+      const candidates = await pickSoulseek(album, stopped);
+      let last = "";
+      for (const [index, c] of candidates.entries()) {
+        if (stopped()) return stoppedOutcome;
+        const label = `Source ${index + 1} of ${candidates.length} · ${c.username}`;
+        onStep("soulseek", "running", label);
+        let queue: TransferQueueSnapshot;
+        try {
+          queue = await commands.transferEnqueueRelease({
             title: `${album.artist} - ${album.title}${album.year ? ` (${album.year})` : ""}`,
-            username: c.username,
-            remoteFolder: c.folder,
-            files: c.files.map((f) => ({ title: remoteTitle(f.filename), remoteFilename: f.filename, sizeBytes: f.sizeBytes })),
-            expectedTrackCount: c.files.length,
-            releaseGroupId: null,
-            alternatives: [],
-          }),
-        );
-        onStep("soulseek", "done", `${c.files.length} ${[...c.formats].join("/")} files from ${c.username}`);
-        return { via: "soulseek", message: "Queued on Soulseek. Watch it in Downloads." };
+            username: c.username, remoteFolder: c.folder,
+            files: c.files.map(f => ({ title: remoteTitle(f.filename), remoteFilename: f.filename, sizeBytes: f.sizeBytes })),
+            expectedTrackCount: c.files.length, releaseGroupId: null, alternatives: [],
+          });
+        } catch (error) {
+          last = errorMessage(error);
+          if (/already queued|already downloading|already in the release queue/i.test(last)) return { via: null, message: last };
+          continue;
+        }
+        deps.setSoulseek(queue);
+        const release = [...queue.transfers].reverse().find(t =>
+          t.username === c.username && t.remoteFilename === c.files[0].filename)?.releaseId;
+        if (!release) return stoppedOutcome;
+        let previous = "";
+        const result = await watch(queue, commands.transfersSnapshot, q => {
+          const files = q.transfers.filter(t => t.releaseId === release);
+          if (files.length !== c.files.length) return "removed";
+          const failed = files.find(t => t.status === "failed");
+          const done = files.filter(t => t.status === "completed").length;
+          if (done === files.length) return "completed";
+          if (failed && files.every(t => t.status === "completed" || t.status === "failed")) {
+            last = failed.error || "Incomplete transfer";
+            return "failed";
+          }
+          const detail = `${label} · ${done}/${files.length} files${files.some(t => t.status === "paused") ? " · Paused" : ""}`;
+          if (previous !== detail) onStep("soulseek", "running", detail);
+          previous = detail;
+          return null;
+        }, stopped).catch(() => "unknown" as const);
+        if (result === "unknown") return { via: null, message: "Lost contact with Downloads. Check the transfer before retrying." };
+        if (result === "removed") return stoppedOutcome;
+        if (result === "completed") {
+          onStep("soulseek", "done", `Downloaded ${c.files.length} tracks from ${c.username}`);
+          return { via: "soulseek", message: "Downloaded on Soulseek." };
+        }
       }
+      if (stopped()) return stoppedOutcome;
+      onStep("soulseek", candidates.length ? "failed" : "skipped", last || "No complete copy found");
     } catch (e) {
       onStep("soulseek", "failed", errorMessage(e));
     }

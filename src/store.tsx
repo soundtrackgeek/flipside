@@ -235,7 +235,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           const card = await resolveDiscovery(albums[i]);
           const out = await autoGet(
             card,
-            { startDeemix, setUsenet, setSoulseek, connection: () => connectionRef.current },
+            { startDeemix, setUsenet, setSoulseek, connection: () => connectionRef.current, stopped: () => stopRequested.current },
             (_id, state, detail) => state === "running" && patch(i, { detail }),
           );
           patch(i, { state: out.via ? "done" : "failed", via: out.via, detail: out.message });
@@ -250,7 +250,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setBatch((b) => (b ? { ...b, running: false, stopping: false } : b));
       toast(
         missed && !got ? "error" : "success",
-        `${stopped ? "Stopped" : "Done"}: ${got} of ${albums.length} albums downloaded or queued${missed ? `, ${missed} not found` : ""}.`,
+        `${stopped ? "Stopped" : "Done"}: ${got} of ${albums.length} albums downloaded or already owned${missed ? `, ${missed} not found` : ""}.`,
       );
     })();
   }, [startDeemix, toast]);
