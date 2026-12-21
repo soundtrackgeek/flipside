@@ -31,11 +31,22 @@ function NewFromYourArtists() {
 
   useEffect(() => {
     let alive = true;
-    commands
-      .discoveryQuery({ source: "missing", yearFrom: new Date().getFullYear() - 1, sort: "newest", offset: 0, limit: 30 })
-      .then((page) => { cachedNew = page.items; if (alive) setAlbums(page.items); })
-      .catch(() => alive && setAlbums([]));
-    return () => { alive = false; };
+    let timer = 0;
+    // Right after launch the index is still being built from your library (several seconds),
+    // so an empty answer is retried for a little while.
+    const load = (attempt: number) => {
+      commands
+        .discoveryQuery({ source: "missing", yearFrom: new Date().getFullYear() - 1, sort: "newest", offset: 0, limit: 30 })
+        .then((page) => {
+          if (!alive) return;
+          if (page.items.length === 0 && attempt < 8) { timer = window.setTimeout(() => load(attempt + 1), 3000); return; }
+          cachedNew = page.items;
+          setAlbums(page.items);
+        })
+        .catch(() => alive && setAlbums([]));
+    };
+    load(0);
+    return () => { alive = false; window.clearTimeout(timer); };
   }, []);
 
   if (!albums || albums.length === 0) return null;

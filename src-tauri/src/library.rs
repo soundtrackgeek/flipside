@@ -111,9 +111,28 @@ pub fn loaded() -> Option<Arc<Library>> {
     LIBRARY.read().ok().and_then(|l| l.clone())
 }
 
+/// Longest a store list waits for the first library load before showing albums unfiltered.
+const FIRST_LOAD_WAIT: Duration = Duration::from_secs(20);
+
+/// The loaded library, waiting for the first load if it is still running. The store's first
+/// lists (Discover right after launch) arrive in about a second, the library in several, and a
+/// list filtered against no library would show everything you own.
+pub fn loaded_or_wait() -> Option<Arc<Library>> {
+    let give_up = Instant::now() + FIRST_LOAD_WAIT;
+    loop {
+        if let Some(library) = loaded() {
+            return Some(library);
+        }
+        if !LOADING.load(Ordering::SeqCst) || Instant::now() >= give_up {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// Whether an album is owned and should be hidden (honours the "hide owned" setting).
 pub fn should_hide(artist: &str, title: &str) -> bool {
-    hide_owned() && loaded().is_some_and(|lib| lib.owns(artist, title))
+    hide_owned() && loaded_or_wait().is_some_and(|lib| lib.owns(artist, title))
 }
 
 fn resolve_paths(app: &AppHandle, settings: &crate::db::AppSettings) -> Paths {
@@ -567,6 +586,31 @@ mod tests {
         assert!(!lib.missing.is_empty());
         // Nothing missing may be something we own.
         assert!(lib.missing.iter().all(|m| !lib.owns(&lib.artists[&m.artist_key].name, &m.title)));
+    }
+    /// Startup race: a store list asked for while the library is still loading must wait for it.
+    /// Reads the real databases: `cargo test --lib live_store_waits -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_store_waits_for_the_first_library_load() {
+        let appdata = std::env::var("APPDATA").expect("APPDATA");
+        let library_path = PathBuf::from(appdata).join("com.local.musiclibrary").join("music-library.sqlite3");
+        let conn = open_ro(&library_path).expect("library db");
+        let configured = |column: &str| -> Option<PathBuf> {
+            conn.query_row(&format!("SELECT {column} FROM app_settings LIMIT 1"), [], |r| r.get::<_, String>(0)).ok().map(PathBuf::from)
+        };
+        *PATHS.write().unwrap() = Some(Paths {
+            mb_cache: configured("musicbrainz_cache_path"),
+            overlay: configured("musicbrainz_overlay_sync_path"),
+            library: Some(library_path),
+            receipts: None,
+        });
+        HIDE_OWNED.store(true, Ordering::Relaxed);
+        reload_in_background();
+        let started = Instant::now();
+        assert!(should_hide("Hans Zimmer", "Dune: Part Three (Original Motion Picture Soundtrack)"));
+        println!("first answer after {:?}", started.elapsed());
+        assert!(should_hide("John Williams", "Home Alone (Original Motion Picture Soundtrack) [Anniversary Edition]"));
+        assert!(!should_hide("Air", "Moon Safari"));
     }
 }
 
