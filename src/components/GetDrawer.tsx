@@ -148,7 +148,7 @@ function UsenetTab({ album }: { album: AlbumCard }) {
     setBusy(true);
     setError(null);
     try {
-      setResponse(await commands.usenetSearch({ title: simplifyTitle(album.title), artist: album.artist, year: album.year, limit: 40 }));
+      setResponse(await commands.usenetSearch({ title: album.title, artist: album.artist, year: album.year, limit: 40 }));
     } catch (e) {
       setError(errorMessage(e));
     } finally {

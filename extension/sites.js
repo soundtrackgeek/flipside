@@ -41,11 +41,16 @@
     const titleNode = doc.querySelector(".album_title");
     const album = clean([...(titleNode?.childNodes || [])].find((n) => n.nodeType === 3 && clean(n.textContent))?.textContent);
     const artist = text(doc, ".album_info .artist");
-    if (artist && album) return { artist, album, year: null };
+    // The recording dates, chart positions and other issues often have different years.
+    const released = [...doc.querySelectorAll(".album_info tr")].find(row =>
+      /^released\s*:?$/i.test(clean(row.children[0]?.textContent)));
+    const date = released?.children[1]?.textContent || text(doc, ".album_info .release_date, .album_info [itemprop='datePublished']");
+    const year = Number(date?.match(/\b(?:18|19|20)\d{2}\b/)?.[0]) || null;
+    if (artist && album) return { artist, album, year };
     // "OK Computer by Radiohead (album, ...)": cut the descriptor, then split on the last " by ".
     const heading = clean((meta(doc, "og:title") || doc.title).replace(/\s*[-|(].*$/, ""));
     const at = heading.lastIndexOf(" by ");
-    return at > 0 ? { album: heading.slice(0, at), artist: heading.slice(at + 4), year: null } : null;
+    return at > 0 ? { album: heading.slice(0, at), artist: heading.slice(at + 4), year } : null;
   }
 
   function aoty(doc, url) {

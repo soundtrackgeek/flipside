@@ -2,6 +2,12 @@
 
 All notable changes to Flipside are documented here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.22.0] - 2026-12-21
+
+### Fixed
+
+- Edge preserves the requested album and release year. Rate Your Music supplies the release date, and the year is editable. Tidal prefers the requested edition over extra tracks. Usenet prioritizes matching standard lossless and MP3 releases before deluxe reissues, with the same first choice in the badge and Auto-get.
+
 ## [0.21.0] - 2026-12-21
 
 ### Added

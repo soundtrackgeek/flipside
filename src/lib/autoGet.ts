@@ -81,7 +81,7 @@ async function pickSoulseek(album: AlbumCard): Promise<Candidate | null> {
 /* ---------------------------------------------------------------- Pipeline */
 
 /** How many confident Usenet matches Auto-get inspects before giving up on Usenet. */
-const USENET_CANDIDATES = 4;
+const USENET_CANDIDATES = 40;
 
 export type StepId = "deemix" | "usenet" | "soulseek";
 
@@ -174,9 +174,9 @@ export async function autoGet(
   // 2. Usenet
   if (!excluded("usenet")) try {
     onStep("usenet", "running", "Searching Usenet...");
-    const res = await commands.usenetSearch({ title: simplifyTitle(album.title), artist: album.artist, year: album.year, limit: 40 });
-    const confident = [...res.results]
-      .sort((a, b) => b.matchScore - a.matchScore || (b.grabs ?? 0) - (a.grabs ?? 0))
+    const res = await commands.usenetSearch({ title: album.title, artist: album.artist, year: album.year, limit: 40 });
+    // Preserve the same edition, year and format ranking shown in Edge.
+    const confident = res.results
       .filter((r) => r.matchScore >= 60);
     // Look inside each NZB before queueing it: fake releases ship a program instead of music.
     let best: (typeof confident)[number] | undefined;

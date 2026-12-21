@@ -405,7 +405,12 @@ impl UsenetManager {
         let profile = self.profile()?;
         profile.validate()?;
         let (api_key, _) = self.credentials(&profile)?;
-        let query = [request.artist.trim(), request.title.trim()]
+        Self::search_indexers(&profile, &api_key, request)
+    }
+
+    fn search_indexers(profile: &UsenetProfile, api_key: &str, request: UsenetSearchRequest) -> Result<UsenetSearchResponse> {
+        let plain = crate::bridge::simplify_title(&request.title);
+        let query = [request.artist.trim(), plain.trim()]
             .into_iter()
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
@@ -414,8 +419,8 @@ impl UsenetManager {
             bail!("Enter an artist or album to search Usenet.");
         }
         let rows: Vec<ProwlarrSearchRow> = prowlarr_get_json(
-            &profile,
-            &api_key,
+            profile,
+            api_key,
             "api/v1/search",
             &[
                 ("query", query.as_str()),
@@ -437,7 +442,7 @@ impl UsenetManager {
                 match_score: release_match_score(
                     &row.title,
                     request.artist.as_str(),
-                    request.title.as_str(),
+                    plain.as_str(),
                     request.year,
                 ),
                 guid: row.guid,
@@ -457,13 +462,7 @@ impl UsenetManager {
                     .collect(),
             })
             .collect::<Vec<_>>();
-        results.sort_by(|left, right| {
-            right
-                .match_score
-                .cmp(&left.match_score)
-                .then_with(|| right.grabs.unwrap_or(0).cmp(&left.grabs.unwrap_or(0)))
-                .then_with(|| left.age_days.cmp(&right.age_days))
-        });
+        rank_releases(&mut results, &request.title, request.year);
         results.truncate(request.limit.unwrap_or(30).clamp(1, 100));
         Ok(UsenetSearchResponse {
             query,
@@ -1851,6 +1850,27 @@ fn par2_recovery_blocks(filename: &str) -> Option<u32> {
     range.rsplit_once('+')?.1.parse().ok()
 }
 
+pub(crate) fn edition_matches(candidate: &str, requested: &str) -> bool {
+    let candidate = normalized_words(candidate);
+    let wanted = normalized_words(requested);
+    ["deluxe", "expanded", "anniversary", "bonus", "collector", "collectors", "limited"]
+        .iter().all(|marker| candidate.iter().any(|w| w == marker) == wanted.iter().any(|w| w == marker))
+}
+
+fn rank_releases(results: &mut [UsenetSearchResult], title: &str, year: Option<i32>) {
+    use std::cmp::Reverse;
+    results.sort_by_cached_key(|r| {
+        let words = normalized_words(&r.title);
+        let lossless = words.iter().any(|w| matches!(w.as_str(), "flac" | "alac" | "lossless"))
+            || r.categories.iter().any(|c| c.to_lowercase().contains("lossless"));
+        let same_year = year.is_some_and(|y| words.contains(&y.to_string()));
+        // Keep unrelated releases behind full artist/title matches. Format and popularity
+        // cannot promote an expanded reissue above a matching standard MP3.
+        Reverse((r.match_score >= 97, r.match_score >= 60, edition_matches(&r.title, title),
+            same_year, r.match_score, lossless, r.grabs.unwrap_or(0), Reverse(r.age_days)))
+    });
+}
+
 fn release_match_score(release: &str, artist: &str, album: &str, year: Option<i32>) -> u8 {
     let release = normalized_words(release);
     let artist_words = normalized_words(artist);
@@ -2574,4 +2594,39 @@ mod tests {
         assert_eq!(profile.news_port, 563);
         assert!(profile.use_tls);
     }
+}
+#[cfg(test)]
+#[test]
+#[ignore = "Read-only live Prowlarr search"]
+fn live_standard_edition() {
+    let path = PathBuf::from(std::env::var_os("APPDATA").unwrap()).join("com.soundtrackgeek.flipside/usenet.json");
+    let profile = load_json::<UsenetProfile>(&path).unwrap().unwrap();
+    let key = credential_get(PROWLARR_CREDENTIAL_SERVICE, PROWLARR_CREDENTIAL_ACCOUNT).unwrap().unwrap();
+    let response = UsenetManager::search_indexers(&profile, &key, UsenetSearchRequest {
+        title:"Out of Control".into(), artist:"Girls Aloud".into(),year:Some(2008),limit:Some(40)
+    }).unwrap();
+    for r in &response.results { println!("{} {} {:?}", r.match_score, r.title, r.categories); }
+    assert!(response.results[0].title.contains("2008"));
+    assert!(edition_matches(&response.results[0].title,"Out of Control"));
+}
+
+#[cfg(test)]
+#[test]
+fn standard_release_order() {
+    let mut rows = [
+        "Girls Aloud-Out Of Control-DELUXE EDITION-16BIT-WEB-FLAC-2008-TVRf",
+        "Girls.Aloud-Out.Of.Control.(Deluxe)-16BIT-WEB-FLAC-2026-ENRiCH",
+        "Girls Aloud - out of control 2008",
+        "Girls Aloud-Out Of Control-2008-DV8",
+        "Girls Aloud-Out Of Control-(1790073)-CD-FLAC-2008-TVRf"
+    ].map(|title| UsenetSearchResult {
+        title:title.into(), match_score:release_match_score(title,"Girls Aloud","Out of Control",Some(2008)),
+        guid:String::new(),indexer:String::new(),size_bytes:0,age_days:0,grabs:Some(if title.contains("DELUXE"){574}else{3}),
+        publish_date:None, download_url:String::new(),info_url:None,categories:vec![]
+    });
+    rank_releases(&mut rows, "Out of Control", Some(2008));
+    assert!(rows[0].title.contains("1790073"));
+    assert!(rows[1..3].iter().all(|r| !r.title.contains("FLAC")));
+    rank_releases(&mut rows, "Out of Control (Deluxe)", Some(2026));
+    assert!(rows[0].title.contains("2026"));
 }

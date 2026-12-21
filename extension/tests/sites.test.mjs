@@ -64,3 +64,9 @@ test("YouTube: auto-generated Topic channel supplies the artist", () => {
 test("unknown sites return null", () => {
   assert.equal(pageAt("https://example.com/x", `<h1>A - B</h1>`), null);
 });
+
+test("RYM takes the release year rather than recording dates or later issues", () => {
+  const result = pageAt("https://rateyourmusic.com/release/album/girls-aloud/out-of-control/",
+    '<div class="album_title">Out of Control</div><table class="album_info"><tr><th>Artist</th><td class="artist">Girls Aloud</td></tr><tr><th>Recorded</th><td>2007–2008</td></tr><tr><th>Released</th><td>3 November <a>2008</a></td></tr></table><div>2026 Deluxe</div>');
+  assert.equal(result.year, 2008);
+});

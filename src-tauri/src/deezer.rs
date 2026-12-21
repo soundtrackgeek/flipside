@@ -1,6 +1,6 @@
 //! Tidal download matching, independent of the Apple catalog.
 use crate::catalog::{best_album_match, AlbumCard};
-use crate::identity::{loose_artist_key, media_title_key};
+use crate::identity::{loose_artist_key, loose_key, media_title_key};
 use anyhow::Result;
 use serde_json::Value;
 fn text(value: &Value, key: &str) -> String {
@@ -54,27 +54,55 @@ fn album_card(v: &Value) -> Option<AlbumCard> {
 /// single first, so every title match is ranked (see `best_album_match`) and singles are never
 /// returned. A miss makes Auto-get fall through to Usenet and Soulseek instead of saving a single.
 pub fn resolve_album(artist: &str, title: &str) -> Result<Option<AlbumCard>> {
+    resolve_edition(artist, title, None)
+}
+
+pub fn resolve_edition(artist: &str, title: &str, year: Option<i32>) -> Result<Option<AlbumCard>> {
     let wanted_artist = loose_artist_key(artist);
     let wanted_title = media_title_key(title);
     if wanted_title.is_empty() || wanted_artist.is_empty() {
         return Ok(None);
     }
     let value = crate::deemix::search(&format!("{artist} {wanted_title}"), 20)?;
-    let found = best_album_match(
-        value
-            .get("data")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
-            .iter()
-            .filter_map(album_card)
-            .filter(|a| {
-                loose_artist_key(&a.artist) == wanted_artist
-                    && media_title_key(&a.title) == wanted_title
-            }),
-    );
-    Ok(found)
+    let cards = value["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(album_card)
+        .filter(|a| {
+            loose_artist_key(&a.artist) == wanted_artist
+                && media_title_key(&a.title) == wanted_title
+        });
+    Ok(pick_edition(cards, title, year))
 }
+
+// Only use track count as a tie-breaker within the requested edition and year.
+fn pick_edition(
+    cards: impl Iterator<Item = AlbumCard>,
+    title: &str,
+    year: Option<i32>,
+) -> Option<AlbumCard> {
+    let exact = loose_key(title);
+    let ranked = cards
+        .filter_map(|card| best_album_match(std::iter::once(card)))
+        .map(|card| {
+            let rank = (
+                loose_key(&card.title) == exact,
+                crate::usenet::edition_matches(&card.title, title),
+                year.is_some() && card.year == year,
+            );
+            (rank, card)
+        })
+        .collect::<Vec<_>>();
+    let best = ranked.iter().map(|(rank, _)| *rank).max()?;
+    best_album_match(
+        ranked
+            .into_iter()
+            .filter(|(rank, _)| *rank == best)
+            .map(|(_, card)| card),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,4 +131,36 @@ mod tests {
             .expect("found");
         assert!(found.id.starts_with("t-"));
     }
+}
+#[cfg(test)]
+#[test]
+#[ignore = "Read-only Tidal edition lookup, requires sign-in"]
+fn live_standard_edition() {
+    let card = resolve_edition("Girls Aloud", "Out of Control", Some(2008))
+        .unwrap()
+        .unwrap();
+    println!(
+        "{} {} {:?} {:?}",
+        card.id, card.title, card.year, card.track_count
+    );
+    assert_eq!(card.id, "t-3672599");
+    let (mut worker, _) = crate::deemix::Worker::connect().unwrap();
+    let verification = worker
+        .call(serde_json::json!({"op":"verify","id":&card.id[2..]}))
+        .unwrap();
+    println!("{verification}");
+}
+
+#[cfg(test)]
+#[test]
+fn edition_beats_track_count() {
+    let pick = |title, year| {
+        pick_edition(
+        [("Out Of Control (Deluxe)",2026,50), ("Out of Control",2015,16), ("Out of Control",2008,12)]
+        .into_iter().map(|(name,date,n)| album_card(&serde_json::json!({
+          "id": date, "title": name,"record_type":"album","nb_tracks":n,"release_date":format!("{date}-01-01")
+        })).unwrap()), title, Some(year)).unwrap().id
+    };
+    assert_eq!(pick("Out of Control", 2008), "t-2008");
+    assert_eq!(pick("Out of Control (Deluxe)", 2026), "t-2026");
 }

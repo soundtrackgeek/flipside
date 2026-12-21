@@ -269,7 +269,7 @@ fn handle(app: &AppHandle, mut stream: TcpStream) -> Result<()> {
 }
 
 /// Drops edition noise like "(Deluxe Edition)" so Usenet and Tidal searches match the plain album.
-fn simplify_title(title: &str) -> String {
+pub(crate) fn simplify_title(title: &str) -> String {
     let mut out = String::new();
     let mut depth = 0usize;
     let mut bracket = String::new();
@@ -327,12 +327,12 @@ fn check(app: &AppHandle, query: &AlbumQuery) -> Result<Value> {
     let album = query.album.trim();
 
     // Tidal: the album has to exist there and a Tidal login has to be saved.
-    let deezer = match resolve(crate::deezer::resolve_album, artist, album) {
+    let deezer = match crate::deezer::resolve_edition(artist, album, query.year) {
         Ok(Some(card)) => {
             let arl = crate::deemix::credential_status().map(|s| s.configured).unwrap_or(false);
             json!({
                 "state": if arl { "found" } else { "needs-login" },
-                "detail": if arl { format!("Catalog match: {} - {}. Audio unverified.", card.artist, card.title) } else { "On Tidal, but sign in to Tidal first".to_owned() },
+                "detail": if arl { format!("Catalog match: {} - {}{} · {} tracks. Audio unverified.", card.artist, card.title, card.year.map(|y| format!(" ({y})")).unwrap_or_default(), card.track_count.unwrap_or_default()) } else { "On Tidal, but sign in to Tidal first".to_owned() },
                 "id": card.id, "cover": card.cover, "tracks": card.track_count, "year": card.year,
             })
         }
@@ -344,15 +344,15 @@ fn check(app: &AppHandle, query: &AlbumQuery) -> Result<Value> {
     let usenet = match app.try_state::<crate::usenet::UsenetManager>() {
         None => json!({ "state": "error", "detail": "Usenet is not ready yet" }),
         Some(manager) => match manager.search(crate::usenet::UsenetSearchRequest {
-            title: simplify_title(album),
+            title: album.to_owned(),
             artist: artist.to_owned(),
             year: query.year,
             limit: Some(40),
         }) {
             Ok(response) => {
-                let best = response.results.iter().map(|r| r.match_score).max().unwrap_or(0);
+                let best = response.results.first().map(|r| r.match_score).unwrap_or(0);
                 if best >= 60 {
-                    json!({ "state": "found", "detail": format!("{} releases, best match {best}%", response.results.len()) })
+                    json!({ "state": "found", "detail": format!("{} releases. First: {}", response.results.len(), response.results[0].title) })
                 } else if response.results.is_empty() {
                     json!({ "state": "missing", "detail": "No NZBs found" })
                 } else {
@@ -385,7 +385,7 @@ fn get(app: &AppHandle, query: &AlbumQuery) -> Result<Value> {
     let source = parse_source(query.source.as_deref())?;
     // The catalog card (cover, track count) when Apple Music has the album, and the Tidal id when
     // Tidal has it. Without either, Auto-get still tries Usenet and Soulseek.
-    let deezer_id = resolve(crate::deezer::resolve_album, artist, album).ok().flatten().and_then(|card| card.deezer_id);
+    let tidal = crate::deezer::resolve_edition(artist, album, query.year).ok().flatten();
     let mut card = resolve(catalog::resolve_album, artist, album).ok().flatten().unwrap_or_else(|| AlbumCard {
         id: String::new(),
         title: album.to_owned(),
@@ -400,7 +400,27 @@ fn get(app: &AppHandle, query: &AlbumQuery) -> Result<Value> {
         explicit: false,
         deezer_id: None,
     });
-    card.deezer_id = deezer_id;
+    // Apple supplies artwork, never a replacement title or release year for the request.
+    if crate::identity::loose_key(&card.title) != crate::identity::loose_key(album)
+        || query.year.is_some_and(|y| Some(y) != card.year) {
+        card.track_count = None;
+        card.release_date = None;
+        card.year = None;
+    }
+    card.artist = artist.to_owned();
+    card.title = album.to_owned();
+    card.year = query.year.or(card.year);
+    if let Some(matched) = tidal {
+        if crate::identity::loose_key(&matched.title) == crate::identity::loose_key(album) {
+            card.track_count = matched.track_count.or(card.track_count);
+            card.year = query.year.or(matched.year).or(card.year);
+            if !matched.cover.is_empty() {
+                card.cover = matched.cover;
+                card.cover_large = matched.cover_large;
+            }
+        }
+        card.deezer_id = matched.deezer_id;
+    }
     crate::events::ExtensionGetRequested(ExtensionGetRequest { album: card.clone(), source: source.to_owned() })
         .emit(app)
         .map_err(|error| anyhow::anyhow!("Could not reach the Flipside window: {error}"))?;

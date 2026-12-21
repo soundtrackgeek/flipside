@@ -101,7 +101,7 @@
     const rows = result
       ? PROVIDERS.map(([k, label]) => {
           const [m, cls] = badge(k);
-          return `<div class="row"><span class="name">${label}</span><span class="${cls}">${m}</span><span class="detail">${esc(k === "deezer" && matched ? tidal.verification?.detail || "Catalog match. Audio quality not checked." : result[k]?.detail)}</span></div>`;
+          return `<div class="row"><span class="name">${label}</span><span class="${cls}">${m}</span><span class="detail">${esc(k === "deezer" && matched ? [tidal.detail?.replace(" Audio unverified.", ""), tidal.verification?.detail || "Audio unverified."].filter(Boolean).join(" ") : result[k]?.detail)}</span></div>`;
         }).join("")
       : "";
     wrap.innerHTML = `
@@ -109,6 +109,7 @@
         <h4><span>Flipside</span><button data-act="close" aria-label="Close">✕</button></h4>
         <label>Artist</label><input data-f="artist" value="${esc(found.artist)}" />
         <label>Album</label><input data-f="album" value="${esc(found.album)}" />
+        <label>Release year</label><input data-f="year" type="number" min="1800" max="2099" value="${esc(found.year)}" placeholder="Any year" />
         ${rows}
         ${matched ? `<button class="btn ghost" data-act="verify" ${busy ? "disabled" : ""}>${state.verifying ? "Checking Tidal tracks…" : "Verify lossless"}</button>` : ""}
         ${message && !result ? `<div class="note err">${esc(message)}</div>` : ""}
@@ -128,7 +129,7 @@
   async function run(found) {
     const id = ++runId;
     const state = { found: { ...found }, result: null, open: false, busy: true, message: "", note: "", source: await savedSource() };
-    const key = () => `${state.found.artist}|${state.found.album}`.toLowerCase();
+    const key = () => `${state.found.artist}|${state.found.album}|${state.found.year ?? ""}`.toLowerCase();
     const paint = () => { if (id === runId) render(state); };
 
     const check = async () => {
@@ -162,7 +163,7 @@
       const act = event.target.closest("[data-act]")?.dataset.act;
       if (!act) return;
       const previousKey = key();
-      mount().querySelectorAll("input[data-f]").forEach((input) => { state.found[input.dataset.f] = input.value.trim(); });
+      mount().querySelectorAll("input[data-f]").forEach((input) => { state.found[input.dataset.f] = input.dataset.f === "year" ? (input.validity?.valid === false ? null : Number(input.value) || null) : input.value.trim(); });
       if (key() !== previousKey) state.result = null;
       if (act === "verify" && !state.busy) {
         if (!state.result) await check();
@@ -201,7 +202,7 @@
 
   function scan() {
     const found = window.FlipsideSites.extract(document, new URL(location.href));
-    const key = found ? `${found.artist}|${found.album}|${location.href}` : "";
+    const key = found ? `${found.artist}|${found.album}|${found.year ?? ""}|${location.href}` : "";
     if (key === lastKey) return;
     lastKey = key;
     runId++; // abandon any run still in flight for the previous page

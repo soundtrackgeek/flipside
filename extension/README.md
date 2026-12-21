@@ -31,3 +31,7 @@ AllMusic and YouTube.
 ### Tidal audio quality
 
 Reload the unpacked extension in Edge and refresh open music pages after updating Flipside. **Catalog** means a matching album was found. Choose **Verify lossless** to check track formats without downloading audio. **FLAC ✓** means every track returned a lossless manifest at check time. **AAC** identifies an album with at least one AAC track. Availability can change. Checking stops at the first non-lossless track or error.
+
+### Edge album matching
+
+The connector reads the **Released** year on Rate Your Music. Edit **Release year** or clear it to search across years. Flipside retains the requested title and year when fetching artwork. Auto-get checks matching Usenet releases in the order shown by the connector, preferring the requested edition and year before audio format and grab count. A failed NZB screening advances to the next candidate. A transfer that fails after queueing still appears in Downloads.

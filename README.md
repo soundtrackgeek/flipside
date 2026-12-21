@@ -110,3 +110,7 @@ The updater needs the `TAURI_SIGNING_PRIVATE_KEY` repository secret; its public 
 ## Credits
 
 The Tidal, Usenet and Soulseek engines are ported from the author's *Music Library* app.
+
+### Edge album matching
+
+The connector reads the **Released** year on Rate Your Music. Edit **Release year** or clear it to search across years. Flipside retains the requested title and year when fetching artwork. Auto-get checks matching Usenet releases in the order shown by the connector, preferring the requested edition and year before audio format and grab count. A failed NZB screening advances to the next candidate. A transfer that fails after queueing still appears in Downloads.

@@ -8,7 +8,7 @@ const source = readFileSync(new URL("../content.js", import.meta.url), "utf8");
 for (const [status, expected] of [["aac", "AAC"], ["lossless", "FLAC ✓"], ["unknown", "Catalog"]]) {
   test("Tidal catalog and verification: " + status, async () => {
     const { document } = parseHTML("<html><body></body></html>");
-    const window = { FlipsideSites: { extract: () => ({ artist: "Girls Aloud", album: "Out Of Control" }) } };
+    const window = { FlipsideSites: { extract: () => ({ artist: "Girls Aloud", album: "Out Of Control", year: 2008 }) } };
     window.top = window;
     const messages = [];
     const chrome = { storage: { local: { get: async () => ({}) } }, runtime: {
@@ -26,6 +26,8 @@ for (const [status, expected] of [["aac", "AAC"], ["lossless", "FLAC ✓"], ["un
     const click = action => wrap.onclick({ target: wrap.querySelector('[data-act="' + action + '"]') });
     assert.match(wrap.textContent, /Tidal Catalog/);
     await click("toggle");
+    assert.equal(messages[0].year, 2008);
+    assert.equal(wrap.querySelector('[data-f="year"]').value, "2008");
     await click("verify");
     assert.equal(messages.at(-1).tidalId, "t-123");
     assert.ok(wrap.querySelector(".pill").textContent.includes("Tidal " + expected));
