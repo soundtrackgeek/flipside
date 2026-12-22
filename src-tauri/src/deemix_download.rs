@@ -502,6 +502,61 @@ pub fn download_album_for_app(
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum TidalSource {
+    Flac,
+    Aac,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TrackReceipt<'a> {
+    track_id: &'a str,
+    disc_number: u32,
+    track_number: u32,
+    title: &'a str,
+    file_name: String,
+    source_format: TidalSource,
+    output_quality: &'static str,
+}
+
+// Written inside staging so the receipt and the audio become visible together.
+fn write_tidal_receipt(
+    stage: &Path,
+    album: &AlbumMetadata,
+    saved: Vec<(String, TidalSource)>,
+) -> Result<usize> {
+    if saved.len() != album.tracks.len() || saved.is_empty() {
+        bail!("Cannot write a Tidal receipt for an incomplete album.");
+    }
+    let tracks: Vec<_> = album.tracks.iter().zip(saved)
+        .map(|(track, (file_name, source_format))| TrackReceipt {
+            track_id: &track.id,
+            disc_number: track.disc_number,
+            track_number: track.track_number,
+            title: &track.title,
+            file_name,
+            source_format,
+            output_quality: track.download_quality.setting_value(),
+        })
+        .collect();
+    let aac_count = tracks.iter().filter(|t| t.source_format == TidalSource::Aac).count();
+    let receipt = json!({
+        "schemaVersion": 1,
+        "provider": "Tidal",
+        "albumId": album.id.strip_prefix("t-").unwrap_or(&album.id),
+        "artist": album.artist,
+        "album": album.title,
+        "completedAt": Utc::now().to_rfc3339(),
+        "aacTrackCount": aac_count,
+        "tracks": tracks,
+    });
+    fs::write(stage.join("tidal-receipt.json"), serde_json::to_vec_pretty(&receipt)?)
+        .context("Could not save the Tidal track receipt")?;
+    Ok(aac_count)
+}
+
 #[cfg(not(test))]
 fn download_album_to_stage(
     app: &AppHandle,
@@ -561,7 +616,7 @@ fn download_album_to_stage(
         }
     };
 
-    let mut aac_count = 0;
+    let mut saved = Vec::with_capacity(album.tracks.len());
     let mut used_names = HashSet::new();
     for index in 0..album.tracks.len() {
         let completed = index;
@@ -583,7 +638,8 @@ fn download_album_to_stage(
             "op": "track", "id": track.id, "path": part_path,
             "quality": track.download_quality.setting_value(), "allowAac": allow_aac
         })).map_err(|error| anyhow!("Track {} ({}): {error}", index + 1, track.title))?;
-        if source == "aac" { aac_count += 1; }
+        let source: TidalSource = serde_json::from_value(source)
+            .with_context(|| format!("Unknown Tidal source format for {}", track.title))?;
         emit_progress(
             app,
             input,
@@ -597,7 +653,9 @@ fn download_album_to_stage(
             .with_context(|| format!("Could not tag {}", track.title))?;
         fs::rename(&part_path, &final_path)
             .with_context(|| format!("Could not finalize {}", file_name))?;
+        saved.push((file_name, source));
     }
+    let aac_count = write_tidal_receipt(stage_path, album, saved)?;
     let mut notes = artwork_warning.into_iter().collect::<Vec<_>>();
     if aac_count > 0 {
         notes.push(format!("AAC converted to MP3 on {aac_count} of {} tracks.", album.tracks.len()));
@@ -1347,6 +1405,39 @@ mod tests {
         );
         assert_eq!(tag.pictures().count(), 1);
         fs::remove_file(&path).expect("remove FLAC tag test file");
+    }
+
+    #[test]
+    fn receipt_distinguishes_sources_for_identical_mp3_quality_across_discs() {
+        let dir = std::env::temp_dir().join(format!("tidal-receipt-{}-{}", std::process::id(), Utc::now().timestamp_nanos_opt().unwrap()));
+        fs::create_dir(&dir).unwrap();
+        let mut album = fixture_album();
+        let first = fixture_track(DownloadQuality::Mp3_320);
+        let mut second = first.clone();
+        second.id = "999".into();
+        second.disc_number = 2;
+        album.tracks = vec![first, second];
+        let saved = vec![("1-01 First.mp3".into(), TidalSource::Flac),
+                         ("2-01 Blå.mp3".into(), TidalSource::Aac)];
+        assert!(write_tidal_receipt(&dir, &album, saved[..1].to_vec()).is_err());
+        let path = dir.join("tidal-receipt.json");
+        assert!(!path.exists());
+        assert_eq!(write_tidal_receipt(&dir, &album, saved).unwrap(), 1);
+        let data: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+        assert_eq!(data["albumId"], "240766");
+        assert_eq!(data["aacTrackCount"], 1);
+        let tracks = &data["tracks"];
+        assert_eq!(tracks[0]["sourceFormat"], "flac");
+        assert_eq!(tracks[1]["sourceFormat"], "aac");
+        assert_eq!(tracks[1]["discNumber"], 2);
+        assert_eq!(tracks[1]["fileName"], "2-01 Blå.mp3");
+        assert_eq!(tracks[1]["trackId"], "999");
+        for track in tracks.as_array().unwrap() {
+            assert_eq!(track["outputQuality"], "mp3_320");
+        }
+        assert!(serde_json::from_str::<TidalSource>(r#""unknown""#).is_err());
     }
 
     fn fixture_track(download_quality: DownloadQuality) -> TrackMetadata {

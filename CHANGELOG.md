@@ -2,6 +2,12 @@
 
 All notable changes to Flipside are documented here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.24.0] - 2026-12-22
+
+### Added
+
+- Each new Tidal album includes `tidal-receipt.json` with the original FLAC or AAC source and output quality for each saved track.
+
 ## [0.23.0] - 2026-12-21
 
 ### Fixed
