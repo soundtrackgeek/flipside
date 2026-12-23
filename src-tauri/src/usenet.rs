@@ -6,6 +6,7 @@ use native_tls::TlsConnector;
 use quick_xml::de::from_str;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -682,6 +683,7 @@ impl UsenetManager {
 
         let mut downloaded = 0u64;
         let mut ordinal = 0usize;
+        let mut staged_names = StagedNames::default();
         let par2 = find_par2();
         let mut par2_reference = first_par2_file(&files)?;
         let par2_expected = !par2_indexes.is_empty() || !par2_volumes.is_empty();
@@ -727,6 +729,7 @@ impl UsenetManager {
                     format!("Downloading PAR2 index · {}", compact_subject(&filename)),
                     total_bytes,
                     &mut downloaded,
+                    &mut staged_names,
                 )?;
                 if par2_reference.is_none() {
                     par2_reference = report.path.clone();
@@ -749,6 +752,7 @@ impl UsenetManager {
                     ),
                     total_bytes,
                     &mut downloaded,
+                    &mut staged_names,
                 )?;
                 if !report.complete {
                     critical_failures.push(format!(
@@ -780,6 +784,7 @@ impl UsenetManager {
                     ),
                     total_bytes,
                     &mut downloaded,
+                    &mut staged_names,
                 )?;
                 if !report.complete {
                     optional_failure_count += 1;
@@ -840,6 +845,7 @@ impl UsenetManager {
                 ),
                 total_bytes,
                 &mut downloaded,
+                &mut staged_names,
             )?;
             if par2_reference.is_none() {
                 par2_reference = report.path.clone();
@@ -939,6 +945,7 @@ impl UsenetManager {
             select_payload_root(&extracted)?
         } else {
             remove_par2_files(&files)?;
+            rename_collided_audio_files(&files, &staged_names);
             files.clone()
         };
 
@@ -969,13 +976,7 @@ impl UsenetManager {
             UsenetTransferStatus::Completed,
             100,
             total_bytes,
-            if par2_repaired {
-                "Usenet download repaired and completed"
-            } else if optional_failure_count > 0 && !par2_verified {
-                "Usenet download completed without unavailable optional metadata"
-            } else {
-                "Usenet download verified and completed"
-            },
+            completion_message(par2_verified, par2_repaired, optional_failure_count),
             Some(destination.to_string_lossy().into_owned()),
         )?;
         crate::activity::record("download", usenet_activity(&request, Some(total_bytes), Some(&destination)));
@@ -995,6 +996,7 @@ impl UsenetManager {
         message: String,
         total_bytes: u64,
         downloaded: &mut u64,
+        staged_names: &mut StagedNames,
     ) -> Result<NzbFileDownload> {
         let file_bytes = nzb_file.encoded_bytes();
         self.update(
@@ -1016,6 +1018,7 @@ impl UsenetManager {
             directory,
             nzb_file,
             Arc::clone(&self.connection_slots),
+            staged_names,
             move |file_downloaded| {
                 let current = start_bytes.saturating_add(file_downloaded.min(file_bytes));
                 let _ = manager.update(
@@ -1587,6 +1590,7 @@ fn download_nzb_file(
     stage: &Path,
     mut nzb_file: NzbFile,
     connection_slots: Arc<(Mutex<u8>, Condvar)>,
+    staged_names: &mut StagedNames,
     on_progress: impl Fn(u64) + Send + Sync + 'static,
 ) -> Result<NzbFileDownload> {
     if nzb_file.segments.segments.is_empty() {
@@ -1701,14 +1705,16 @@ fn download_nzb_file(
         let _ = fs::remove_file(&temporary_path);
         None
     } else {
-        let filename = sanitize_filename(filename.as_deref().unwrap_or(&suggested_filename));
-        let path = stage.join(filename);
+        let base_filename = filename.as_deref().unwrap_or(&suggested_filename);
+        let unique_name = staged_names.claim(base_filename, &suggested_filename);
+        let path = stage.join(&unique_name);
         if path.exists() {
             fs::remove_file(&path)
                 .with_context(|| format!("Could not replace {}", path.display()))?;
         }
         fs::rename(&temporary_path, &path)
             .with_context(|| format!("Could not finalize {}", path.display()))?;
+        staged_names.record(path.clone(), base_filename);
         Some(path)
     };
     let failed_segments = segments.len().saturating_sub(decoded_count);
@@ -1917,6 +1923,223 @@ fn compact_subject(subject: &str) -> String {
         value.to_owned()
     } else {
         format!("{}…", value.chars().take(69).collect::<String>())
+    }
+}
+
+fn completion_message(
+    par2_verified: bool,
+    par2_repaired: bool,
+    optional_failure_count: usize,
+) -> &'static str {
+    if par2_repaired {
+        "Usenet download repaired and completed"
+    } else if par2_verified {
+        "Usenet download verified and completed"
+    } else if optional_failure_count > 0 {
+        "Usenet download completed without unavailable optional metadata"
+    } else {
+        "Usenet download completed (no PAR2 verification)"
+    }
+}
+
+/// Tracks filenames written during one download run so obfuscated/duplicate entries (for example
+/// multiple files all named `abc.xyz.flac`) never overwrite one another, while a retry still
+/// replaces stale files from a previous failed attempt.
+#[derive(Default)]
+struct StagedNames {
+    claimed: HashSet<String>,
+    collided_bases: HashSet<String>,
+    entries: Vec<(PathBuf, String)>,
+}
+
+impl StagedNames {
+    fn claim(&mut self, preferred: &str, fallback: &str) -> String {
+        let preferred = sanitize_filename(preferred);
+        let preferred_key = preferred.to_lowercase();
+        if self.claimed.insert(preferred_key.clone()) {
+            return preferred;
+        }
+        self.collided_bases.insert(preferred_key.clone());
+        let fallback = sanitize_filename(fallback);
+        let fallback_key = fallback.to_lowercase();
+        if fallback_key != preferred_key && self.claimed.insert(fallback_key) {
+            return fallback;
+        }
+        let unique = unique_numbered_filename(&preferred, &self.claimed);
+        self.claimed.insert(unique.to_lowercase());
+        unique
+    }
+
+    fn record(&mut self, path: PathBuf, base_preferred: &str) {
+        self.entries
+            .push((path, sanitize_filename(base_preferred).to_lowercase()));
+    }
+}
+
+fn split_stem_and_extension(filename: &str) -> (&str, &str) {
+    match filename.rfind('.') {
+        Some(dot) if dot > 0 && dot + 1 < filename.len() => (&filename[..dot], &filename[dot..]),
+        _ => (filename, ""),
+    }
+}
+
+fn unique_numbered_filename(filename: &str, used_lower: &HashSet<String>) -> String {
+    let (stem, ext) = split_stem_and_extension(filename);
+    for number in 2..100_000 {
+        let candidate = format!("{stem} ({number}){ext}");
+        if !used_lower.contains(&candidate.to_lowercase()) {
+            return candidate;
+        }
+    }
+    format!(
+        "{stem} ({}){ext}",
+        Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    )
+}
+
+#[derive(Debug, Default)]
+struct AudioTrackMeta {
+    track: Option<u32>,
+    disc: Option<u32>,
+    total_discs: Option<u32>,
+    title: Option<String>,
+}
+
+fn parse_leading_u32(raw: &str) -> Option<u32> {
+    raw.split('/')
+        .next()
+        .map(str::trim)
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|value| *value > 0)
+}
+
+fn parse_total_from_pair(raw: &str) -> Option<u32> {
+    raw.split_once('/')
+        .map(|(_, total)| total.trim())
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|value| *value > 0)
+}
+
+fn read_audio_track_meta(path: &Path) -> Option<AudioTrackMeta> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "flac" => {
+            let tag = metaflac::Tag::read_from_path(path).ok()?;
+            let comments = tag.vorbis_comments()?;
+            let first = |key: &str| {
+                comments
+                    .get(key)
+                    .and_then(|values| values.iter().next())
+                    .map(|value| value.trim())
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+            };
+            let disc_raw = first("DISCNUMBER");
+            let total_discs = first("DISCTOTAL")
+                .or_else(|| first("TOTALDISCS"))
+                .and_then(|value| parse_leading_u32(&value))
+                .or_else(|| disc_raw.as_deref().and_then(parse_total_from_pair));
+            Some(AudioTrackMeta {
+                track: first("TRACKNUMBER").and_then(|value| parse_leading_u32(&value)),
+                disc: disc_raw.as_deref().and_then(parse_leading_u32),
+                total_discs,
+                title: first("TITLE"),
+            })
+        }
+        "mp3" => {
+            use id3::TagLike;
+            let tag = id3::Tag::read_from_path(path).ok()?;
+            Some(AudioTrackMeta {
+                track: tag.track().filter(|value| *value > 0),
+                disc: tag.disc().filter(|value| *value > 0),
+                total_discs: tag.total_discs().filter(|value| *value > 0),
+                title: tag
+                    .title()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned),
+            })
+        }
+        _ => None,
+    }
+}
+
+fn format_track_filename(meta: &AudioTrackMeta, ext: &str, multi_disc: bool) -> Option<String> {
+    let title = meta
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let stem = match (meta.disc, meta.track, title) {
+        (Some(disc), Some(track), Some(title)) if multi_disc => {
+            format!("{disc}-{track:02} - {title}")
+        }
+        (_, Some(track), Some(title)) => format!("{track:02} - {title}"),
+        (_, None, Some(title)) => title.to_owned(),
+        (Some(disc), Some(track), None) if multi_disc => format!("{disc}-{track:02}"),
+        (_, Some(track), None) => format!("{track:02}"),
+        (_, None, None) => return None,
+    };
+    Some(sanitize_filename(&format!("{stem}.{ext}")))
+}
+
+/// Restores readable track filenames from embedded tags for non-RAR releases whose audio files
+/// collided on an obfuscated filename (such as multiple `abc.xyz.flac` entries).
+fn rename_collided_audio_files(directory: &Path, staged_names: &StagedNames) {
+    if staged_names.collided_bases.is_empty() {
+        return;
+    }
+    let candidates = staged_names
+        .entries
+        .iter()
+        .filter(|(path, base_key)| staged_names.collided_bases.contains(base_key) && path.is_file())
+        .filter_map(|(path, _)| {
+            let meta = read_audio_track_meta(path)?;
+            Some((path.clone(), meta))
+        })
+        .collect::<Vec<_>>();
+    if candidates.is_empty() {
+        return;
+    }
+    let multi_disc = candidates
+        .iter()
+        .any(|(_, meta)| meta.disc.is_some_and(|d| d > 1) || meta.total_discs.is_some_and(|t| t > 1));
+    let mut used_names = fs::read_dir(directory)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .map(|name| name.to_lowercase())
+        })
+        .collect::<HashSet<_>>();
+    for (path, meta) in candidates {
+        let Some(current_name) = path.file_name().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        let Some(ext) = path.extension().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        let Some(desired_name) = format_track_filename(&meta, ext, multi_disc) else {
+            continue;
+        };
+        if desired_name.eq_ignore_ascii_case(current_name) {
+            continue;
+        }
+        let target_name = if used_names.insert(desired_name.to_lowercase()) {
+            desired_name
+        } else {
+            let unique = unique_numbered_filename(&desired_name, &used_names);
+            used_names.insert(unique.to_lowercase());
+            unique
+        };
+        let target_path = directory.join(&target_name);
+        if fs::rename(&path, &target_path).is_ok() {
+            used_names.remove(&current_name.to_lowercase());
+        }
     }
 }
 
@@ -2593,6 +2816,161 @@ mod tests {
         assert_eq!(profile.news_host, "news.newsgroup.ninja");
         assert_eq!(profile.news_port, 563);
         assert!(profile.use_tls);
+    }
+
+    #[test]
+    fn staged_names_prevent_overwriting_duplicate_filenames() {
+        let mut staged = StagedNames::default();
+        assert_eq!(staged.claim("abc.xyz.flac", "abc.xyz.flac"), "abc.xyz.flac");
+        assert_eq!(
+            staged.claim("abc.xyz.flac", "abc.xyz.flac"),
+            "abc.xyz (2).flac"
+        );
+        assert_eq!(
+            staged.claim("ABC.XYZ.FLAC", "abc.xyz.flac"),
+            "ABC.XYZ (3).FLAC"
+        );
+        assert!(staged.collided_bases.contains("abc.xyz.flac"));
+
+        // When the subject name is distinct and unclaimed, use it instead of numbering.
+        assert_eq!(staged.claim("abc.xyz.flac", "04-track.flac"), "04-track.flac");
+        // Files without extensions and dotfiles still deduplicate cleanly.
+        assert_eq!(staged.claim("blob", "blob"), "blob");
+        assert_eq!(staged.claim("blob", "blob"), "blob (2)");
+        assert_eq!(staged.claim(".hidden", ".hidden"), ".hidden");
+        assert_eq!(staged.claim(".hidden", ".hidden"), ".hidden (2)");
+    }
+
+    #[test]
+    fn completion_message_reflects_par2_status() {
+        assert_eq!(
+            completion_message(false, true, 1),
+            "Usenet download repaired and completed"
+        );
+        assert_eq!(
+            completion_message(true, false, 1),
+            "Usenet download verified and completed"
+        );
+        assert_eq!(
+            completion_message(false, false, 2),
+            "Usenet download completed without unavailable optional metadata"
+        );
+        assert_eq!(
+            completion_message(false, false, 0),
+            "Usenet download completed (no PAR2 verification)"
+        );
+    }
+
+    #[test]
+    fn renames_collided_flac_and_mp3_files_from_tags() {
+        fn minimal_flac(path: &Path, title: Option<&str>, track: Option<&str>, disc: Option<&str>) {
+            let mut bytes = Vec::with_capacity(42);
+            bytes.extend_from_slice(b"fLaC");
+            bytes.push(0x80); // last metadata block, type 0 (STREAMINFO)
+            bytes.extend_from_slice(&[0x00, 0x00, 0x22]); // length = 34
+            bytes.extend_from_slice(&[0u8; 34]);
+            fs::write(path, bytes).expect("write minimal flac");
+            if title.is_some() || track.is_some() || disc.is_some() {
+                let mut tag = metaflac::Tag::read_from_path(path).expect("read minimal flac");
+                if let Some(title) = title {
+                    tag.set_vorbis("TITLE", vec![title.to_owned()]);
+                }
+                if let Some(track) = track {
+                    tag.set_vorbis("TRACKNUMBER", vec![track.to_owned()]);
+                }
+                if let Some(disc) = disc {
+                    tag.set_vorbis("DISCNUMBER", vec![disc.to_owned()]);
+                }
+                tag.write_to_path(path).expect("write flac tags");
+            }
+        }
+
+        fn minimal_mp3(path: &Path, title: &str, track: u32) {
+            use id3::TagLike;
+            fs::write(path, b"").expect("create mp3");
+            let mut tag = id3::Tag::new();
+            tag.set_title(title);
+            tag.set_track(track);
+            tag.write_to_path(path, id3::Version::Id3v24)
+                .expect("write id3 tags");
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut staged = StagedNames::default();
+        let f1 = dir.path().join(staged.claim("abc.xyz.flac", "abc.xyz.flac"));
+        minimal_flac(&f1, Some("The Garden"), Some("1/12"), None);
+        staged.record(f1, "abc.xyz.flac");
+
+        let f2 = dir.path().join(staged.claim("abc.xyz.flac", "abc.xyz.flac"));
+        minimal_flac(&f2, Some("Here"), Some("12"), None);
+        staged.record(f2, "abc.xyz.flac");
+
+        // Duplicate tag title/number must not overwrite either file.
+        let f3 = dir.path().join(staged.claim("abc.xyz.flac", "abc.xyz.flac"));
+        minimal_flac(&f3, Some("Here"), Some("12"), None);
+        staged.record(f3, "abc.xyz.flac");
+
+        // Untagged collided file keeps its deduplicated name.
+        let f4 = dir.path().join(staged.claim("abc.xyz.flac", "abc.xyz.flac"));
+        minimal_flac(&f4, None, None, None);
+        staged.record(f4, "abc.xyz.flac");
+
+        // Non-collided file is never renamed even if tagged.
+        let keep = dir.path().join(staged.claim("keep-me.flac", "keep-me.flac"));
+        minimal_flac(&keep, Some("Original"), Some("3"), None);
+        staged.record(keep, "keep-me.flac");
+
+        // Collided MP3s are renamed via ID3 tags too.
+        let m1 = dir.path().join(staged.claim("abc.xyz.mp3", "abc.xyz.mp3"));
+        minimal_mp3(&m1, "Alpha", 1);
+        staged.record(m1, "abc.xyz.mp3");
+        let m2 = dir.path().join(staged.claim("abc.xyz.mp3", "abc.xyz.mp3"));
+        minimal_mp3(&m2, "Beta/Remix", 2);
+        staged.record(m2, "abc.xyz.mp3");
+
+        rename_collided_audio_files(dir.path(), &staged);
+
+        let mut names = fs::read_dir(dir.path())
+            .expect("read dir")
+            .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        names.sort();
+        assert_eq!(
+            names,
+            vec![
+                "01 - Alpha.mp3",
+                "01 - The Garden.flac",
+                "02 - Beta_Remix.mp3",
+                "12 - Here (2).flac",
+                "12 - Here.flac",
+                "abc.xyz (4).flac",
+                "keep-me.flac",
+            ]
+        );
+
+        // Multi-disc releases prefix disc numbers.
+        let multi_dir = tempfile::tempdir().expect("multi tempdir");
+        let mut multi_staged = StagedNames::default();
+        let d1 = multi_dir
+            .path()
+            .join(multi_staged.claim("abc.xyz.flac", "abc.xyz.flac"));
+        minimal_flac(&d1, Some("Intro"), Some("1"), Some("1/2"));
+        multi_staged.record(d1, "abc.xyz.flac");
+        let d2 = multi_dir
+            .path()
+            .join(multi_staged.claim("abc.xyz.flac", "abc.xyz.flac"));
+        minimal_flac(&d2, Some("Bonus"), Some("1"), Some("2/2"));
+        multi_staged.record(d2, "abc.xyz.flac");
+        rename_collided_audio_files(multi_dir.path(), &multi_staged);
+        let mut multi_names = fs::read_dir(multi_dir.path())
+            .expect("read multi dir")
+            .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        multi_names.sort();
+        assert_eq!(
+            multi_names,
+            vec!["1-01 - Intro.flac", "2-01 - Bonus.flac"]
+        );
     }
 }
 #[cfg(test)]

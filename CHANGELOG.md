@@ -2,6 +2,12 @@
 
 All notable changes to Flipside are documented here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.24.1] - 2026-12-23
+
+### Fixed
+
+- **Obfuscated Usenet releases no longer overwrite their own tracks.** When multiple NZB files share the same filename (such as `abc.xyz.flac` across every track of an album), Flipside previously replaced the file on disk with each new download and left only the last track. Colliding files now keep unique names (preserving extensions), collided `.flac`/`.mp3` files in non-RAR releases are renamed from their embedded track tags, and downloads completed without PAR2 no longer claim to be verified.
+
 ## [0.24.0] - 2026-12-22
 
 ### Added
