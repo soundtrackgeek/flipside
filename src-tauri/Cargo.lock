@@ -1265,7 +1265,7 @@ dependencies = [
 
 [[package]]
 name = "flipside"
-version = "0.24.1"
+version = "0.24.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

@@ -2,6 +2,16 @@
 
 All notable changes to Flipside are documented here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.24.2] - 2026-12-25
+
+### Added
+
+- Added a "Current version" line to the top of the README. `npm run check:version` now fails when that line or the latest CHANGELOG entry does not match the app version.
+
+### Fixed
+
+- Fixed `package-lock.json`, which still said 0.24.0, and made `npm run check:version` cover it.
+
 ## [0.24.1] - 2026-12-23
 
 ### Fixed

@@ -15,8 +15,10 @@
 
 3. **Bump the version everywhere it lives** (they must agree; `npm run check:version` enforces it):
    - `package.json`
+   - `package-lock.json` (top-level and `packages[""]`)
    - `src-tauri/Cargo.toml`
    - `src-tauri/tauri.conf.json`
+   - the "Current version" line at the top of `README.md` (and the new `CHANGELOG.md` entry)
    - `src-tauri/Cargo.lock` is updated by building (`cargo check`) after the bump.
 
 4. **Commit and push changes**:

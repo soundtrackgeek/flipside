@@ -1,5 +1,7 @@
 # Flipside
 
+Current version: **0.24.2**
+
 A beautiful, snappy **visual store for music** — browse charts and discographies like a record shop, then
 grab what you want through **Tidal**, **Usenet (Prowlarr)** or **Soulseek**. Built with Rust, Tauri 2
 and React.
@@ -102,7 +104,8 @@ Keyboard: `/` or `Ctrl+K` focuses search, `Alt+←` goes back, `Esc` closes the 
 Every push to `master` runs `.github/workflows/release.yml`, which builds the Windows installer, signs the update
 artifacts and publishes a GitHub Release `v<version>` (installer, signature and `latest.json`). If that version
 already has a release, the run does nothing — bump the version in `package.json`, `src-tauri/Cargo.toml` and
-`src-tauri/tauri.conf.json` to ship a change (`npm run check:version` verifies they agree).
+`src-tauri/tauri.conf.json` to ship a change (`npm run check:version` verifies they agree,
+and that the "Current version" line above and the latest `CHANGELOG.md` entry match).
 
 The updater needs the `TAURI_SIGNING_PRIVATE_KEY` repository secret; its public key lives in
 `src-tauri/tauri.conf.json`.
